@@ -4,6 +4,10 @@
     {"name":"ubuntu-2204-amd64","kubean":"0.34.2","kubernetes":"1.34.7","os":"ubuntu2204","arch":"amd64"},
     {"name":"ubuntu-2404-amd64","kubean":"0.34.2","kubernetes":"1.34.7","os":"ubuntu2404","arch":"amd64"},
     {"name":"rocky-8-amd64","kubean":"0.34.2","kubernetes":"1.34.7","os":"rocky8","arch":"amd64"},
-    {"name":"rocky-9-amd64","kubean":"0.34.2","kubernetes":"1.34.7","os":"rocky9","arch":"amd64"}
+    {"name":"rocky-9-amd64","kubean":"0.34.2","kubernetes":"1.34.7","os":"rocky9","arch":"amd64"},
+    {"name":"ubuntu-2204-k8s-1.36.5-amd64","release":"v0.0.2","kubean":"0.40.4","kubernetes":"1.36.5","os":"ubuntu2204","arch":"amd64"},
+    {"name":"ubuntu-2404-k8s-1.36.5-amd64","release":"v0.0.2","kubean":"0.40.4","kubernetes":"1.36.5","os":"ubuntu2404","arch":"amd64"},
+    {"name":"rocky-8-k8s-1.36.5-amd64","release":"v0.0.2","kubean":"0.40.4","kubernetes":"1.36.5","os":"rocky8","arch":"amd64"},
+    {"name":"rocky-9-k8s-1.36.5-amd64","release":"v0.0.2","kubean":"0.40.4","kubernetes":"1.36.5","os":"rocky9","arch":"amd64"}
   ]
 }
