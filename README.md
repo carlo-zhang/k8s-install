@@ -3,7 +3,7 @@
 `k8s-install` 是一个独立的开源 Kubernetes 快速安装工具，面向在线及离线环境。
 它使用 Kind 创建引导集群，并通过 Kubean 在多台服务器上部署 Kubernetes 集群。
 
-`v0.0.2` 离线发行版支持 **Kubernetes v1.36.5**，配套 **Kubean v0.40.4**；
+[`v0.1.2`](https://github.com/carlo-zhang/k8s-install/releases/tag/v0.1.2) 离线发行版支持 **Kubernetes v1.36.5**，配套 **Kubean v0.40.4**；
 已有的 Kubernetes v1.34.7 profile 继续保留。
 
 ## 主要能力
@@ -240,8 +240,8 @@ Kylin V10 SP3 + Kubernetes v1.34.7 的发布包名为
 `kylinsp3-carlo-kube1.34.7.tar`。Release 中会以分片形式提供，同时附带分片校验文件、
 完整 tar 校验文件和一键合并脚本。
 
-构建 `v0.0.2` 的全部 Ubuntu 与 Rocky Linux 离线包时，在流水线中选择
-`release:v0.0.2`，并将 Release tag 设置为 `v0.0.2`。
+构建 `v0.1.2` 的全部 Ubuntu 与 Rocky Linux 离线包时，在流水线中选择
+`release:v0.1.2`，并将 Release tag 设置为 `v0.1.2`。
 
 ## 获取帮助
 
