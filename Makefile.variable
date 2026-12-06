@@ -1,0 +1,58 @@
+SHELL := /bin/bash
+SOURCES := $(shell find . -type f  -name '*.go')
+LDFLAGS ?= -s -w
+GCFLAGS ?= 
+
+ifeq ($(DEBUG), 1)
+  LDFLAGS = ""
+  GCFLAGS = "all=-N -l"
+endif
+
+export HOSTARCH = $(call normalize_arch,$(shell uname -m))
+GOOS ?= $(shell go env GOOS)
+ARCH ?= $(shell go env GOARCH)
+
+ifeq ($(BUILD_ARM_IN_AMD), true)
+    ARCH=arm64
+endif
+
+BUILD_ARCH ?= $(GOOS)/$(ARCH)
+ifneq ("$(BUILD_ARCH)", "linux/amd64")
+  BIN_SUFFIX = -$(GOOS)-$(ARCH)
+endif
+# Git information
+GIT_VERSION ?=$(shell git describe --tags --abbrev=8)#attention: gitlab CI: git fetch should not use shallow
+GIT_COMMIT_HASH ?= $(shell git rev-parse HEAD)
+GIT_TREESTATE = "clean"
+GIT_DIFF = $(shell git diff --quiet >/dev/null 2>&1; if [ $$? -eq 1 ]; then echo "1"; fi)
+ifeq ($(GIT_DIFF), 1)
+    GIT_TREESTATE = "dirty"
+endif
+BUILDDATE = $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
+MAKE = PATH='/usr/local/bash/bin:$(PATH)' ./hack/make-watchdog.sh
+
+LATEST_COMMIT = $(shell git rev-list HEAD -n 1 | cut -c -8)
+ifeq ($(CI_COMMIT_BRANCH), main)
+  GIT_VERSION = main-$(LATEST_COMMIT)
+endif
+ifeq ($(CI_PIPELINE_SOURCE), merge_request_event)
+  GIT_VERSION = mr-$(CI_MERGE_REQUEST_IID)-$(LATEST_COMMIT)
+endif
+
+define normalize_arch
+$(if $(filter x86_64,$(1)),amd64,$(if $(filter aarch64,$(1)),arm64,$(1)))
+endef
+
+define canonicalize_arch
+$(if $(filter amd64,$(1)),x86_64,$(if $(filter arm64,$(1)),aarch64,$(1)))
+endef
+
+define build_init
+	@echo -n $(GIT_VERSION) > pkg/version/version
+	@bash hack/gen-kubeanconfig.sh
+endef
+
+define build_fini
+	@rm -f pkg/version/version
+	@rm -f pkg/scripts/kubeanConfig.yaml
+endef

@@ -1,0 +1,24 @@
+version: "2"
+linters:
+  default: none
+  enable:
+  - gosec
+  settings:
+    gosec:
+      excludes:
+      - G110
+      - G204
+      - G303
+      - G306
+      - G402
+      config:
+        G101:
+          pattern: (?i)passwd|pass|password|pwd|secret|token|pw|apiKey|bearer|cred|crt|cert|certificate
+  exclusions:
+    generated: lax
+    presets:
+    - comments
+    - common-false-positives
+    - legacy
+    - std-error-handling
+    warn-unused: true

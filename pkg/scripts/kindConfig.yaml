@@ -1,0 +1,51 @@
+apiVersion: kind.x-k8s.io/v1alpha4
+kind: Cluster
+networking:
+  ipFamily: {{ .IPFamily }}
+  apiServerAddress: "0.0.0.0"
+  apiServerPort: {{ .KubeAPIServerPort }}
+nodes:
+- role: control-plane
+  extraPortMappings:
+{{- if .EnableBuiltinRegistry }}
+  {{- if ne .IPFamily "ipv4" }}
+  - containerPort: 30443 # Mini Registry NodePort in kind, expose to host  443
+    hostPort: {{ add .RegistryPort 2 }}
+    listenAddress: "::" # Listen on all IPv6 addresses
+  {{- end }}
+  - containerPort: 30443 # Mini Registry NodePort in kind, expose to host  443
+    hostPort: {{ .RegistryPort }}
+{{- end }}
+{{- if .EnableBuiltinMinio }}
+  - containerPort: 32000 # MinIO Nodeport in kind, expose to host  9000/9001
+    hostPort: {{ .MinioServerPort }}
+  - containerPort: 32001
+    hostPort: {{ .MinioConsolePort }}
+{{- end }}
+{{- if .EnableBuiltinChartmuseum }}
+  - containerPort: 30081 # ChartMuseum Node in kind, export to host 8081
+    hostPort: {{ .ChartmuseumPort }}
+{{- end }}
+  extraMounts:
+    - hostPath: {{ .ResourcesMountPath }}
+      containerPath: /home/kind
+    - hostPath: {{ .ResourcesMountPath }}/etcd
+      containerPath: /var/lib/etcd
+    # Kind keeps this directory on tmpfs inside the node. Persist it on the
+    # host so Podman/systemd restarts do not erase the CNI configuration.
+    - hostPath: {{ .ResourcesMountPath }}/cni
+      containerPath: /etc/cni/net.d
+    - hostPath: {{ .TimeZoneFilePath }}
+      containerPath: /etc/localtime
+kubeadmConfigPatchesJSON6902:
+  - group: kubeadm.k8s.io
+    version: v1beta3
+    kind: ClusterConfiguration
+    patch: |
+      - op: add
+        path: /apiServer/certSANs/-
+        value: 127.0.0.1
+      - op: add
+        path: /apiServer/extraArgs
+        value: 
+          tls-cipher-suites: TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384,TLS_CHACHA20_POLY1305_SHA256,TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256

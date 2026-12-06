@@ -1,0 +1,16 @@
+- hosts: k8s_cluster
+  gather_facts: false
+  any_errors_fatal: "{{ any_errors_fatal | default(true) }}"
+  become: true
+  vars:
+    sysctl_file_path: /etc/sysctl.d/99-sysctl.conf
+  tasks:
+    # Increase the inotify capacity required by controller-heavy clusters.
+    - name: Set sysctl variables for Rocky 9
+      ansible.posix.sysctl:
+        sysctl_file: "{{ sysctl_file_path }}"
+        name: "fs.inotify.max_user_instances"
+        value: "8192"
+        state: present
+        reload: yes
+      when: ansible_distribution == "Rocky" and ansible_distribution_major_version == "9"

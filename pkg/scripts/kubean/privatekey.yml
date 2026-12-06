@@ -1,0 +1,12 @@
+---
+{{ if .PrivateKeyEncode }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{.ClusterName}}-ssh-auth
+  namespace: kubean-system
+type: kubernetes.io/ssh-auth
+data:
+  ssh-privatekey: |
+    {{ .PrivateKeyEncode }}
+{{ end }}

@@ -1,0 +1,19 @@
+---
+apiVersion: kubean.io/v1alpha1
+kind: Cluster
+metadata:
+  name: {{.ClusterName}}
+  labels:
+    clusterName: {{.ClusterName}}
+spec:
+  hostsConfRef:
+    namespace: kubean-system
+    name: {{.ClusterName}}-hosts-conf
+  varsConfRef:
+    namespace: kubean-system
+    name: {{.ClusterName}}-vars-conf
+{{- if .PrivateKeyEncode }}
+  sshAuthRef:
+    namespace: kubean-system
+    name: {{.ClusterName}}-ssh-auth
+{{ end }}

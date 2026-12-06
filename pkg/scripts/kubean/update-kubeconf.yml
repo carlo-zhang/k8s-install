@@ -1,0 +1,72 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: update-kubeconf
+  namespace: kubean-system
+  labels:
+    kubean.io/action: update-kubeconf
+data:
+  update-kubeconf: |-
+    #!/bin/bash
+    set -e
+
+    cluster={{.ClusterName}}
+    sprayjob_image=$SPRAYJOB_IMAGE
+    
+    if [ -z "$sprayjob_image" ]; then
+      sprayjob_image=$(kubectl get clusteroperation -ojsonpath='{.items[*].spec.image}' | awk '{print $1}')
+    fi
+    hosts_conf_name=$(kubectl get cluster $cluster -ojsonpath='{.spec.hostsConfRef.name}')
+    hosts_conf_namespace=$(kubectl get cluster $cluster -ojsonpath='{.spec.hostsConfRef.namespace}')
+    vars_conf_name=$(kubectl get cluster $cluster -ojsonpath='{.spec.varsConfRef.name}')
+    vars_conf_namespace=$(kubectl get cluster $cluster -ojsonpath='{.spec.varsConfRef.namespace}')
+    
+    vars_conf=$(kubectl get cm -n $vars_conf_namespace $vars_conf_name -ojsonpath='{.data.group_vars\.yml}')
+    if [ -z "$kube_vip_address" ]; then
+      kube_vip_address=$(yq '.kube_vip_address // ""' <<<"$vars_conf")
+    fi
+    
+    extra_args=
+    if [ -n "$kube_vip_address" ]; then
+      extra_args+="-e kube_vip_address=$kube_vip_address"
+    fi
+
+    clusterops_name=
+    while [ -z "$clusterops_name" ] || kubectl get clusteroperation $clusterops_name &>/dev/null; do
+      clusterops_name=$cluster-update-kubeconfig-$(head /dev/urandom | sha256sum | cut -c 1-7)
+    done
+    
+    kubectl apply -f - << EOF
+    apiVersion: kubean.io/v1alpha1
+    kind: ClusterOperation
+    metadata:
+      name: $clusterops_name
+    spec:
+      cluster: $cluster
+      action: kubeconfig.yml
+      actionSource: builtin
+      actionType: playbook
+      activeDeadlineSeconds: 21600
+      extraArgs: "$extra_args"
+      hostsConfRef:
+        name: $hosts_conf_name
+        namespace: $hosts_conf_namespace
+      varsConfRef:
+        name: $vars_conf_name
+        namespace: $vars_conf_namespace
+      image: $sprayjob_image
+    EOF
+    
+    echo "Waiting for job completed..."
+    while sleep 1; do
+      status=$(kubectl get clusteroperations.kubean.io/$clusterops_name -ojsonpath='{.status.status}')
+      if [ "$status" == "Succeeded" ]; then
+        echo "Job completed"
+        exit
+      elif [ "$status" == "Failed" ]; then
+        echo "Job failed, please check the logs:"
+        kubectl logs -n kubean-system job/$(kubectl get clusteroperations.kubean.io/$clusterops_name -ojsonpath='{.status.jobRef.name}')
+        exit 1
+      fi
+    done

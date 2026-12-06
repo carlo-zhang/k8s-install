@@ -1,0 +1,108 @@
+---
+{{- if eq .ClusterOpsMode "install" }}
+apiVersion: kubean.io/v1alpha1
+kind: ClusterOperation
+metadata:
+  name: {{.ClusterName}}-ops
+  labels:
+    clusterName: {{.ClusterName}}
+spec:
+  cluster: {{.ClusterName}}
+  {{- if .UseOriginalRepo }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else if .KuBeanJobImageRepo }}
+  image: {{ regexReplaceAll "https?://" .KuBeanJobImageRepo "" }}/ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- end }}
+  activeDeadlineSeconds: 21600
+  actionType: playbook
+  action: cluster.yml
+  extraArgs:
+    {{- if .AnsibleVerbose }} -vvv {{ end }}
+    {{- if .SkipContainerRuntimeProvision }} --skip-tags docker-engine {{ end }}
+  preHook:
+    - actionType: playbook
+      action: check-user-privilege.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    {{- if .EnableHwameistor }}
+    - actionType: playbook
+      action: check-hwameistor-dependency.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    {{- end }}
+    - actionType: playbook
+      action: ping.yml
+    - actionType: playbook
+      action: disable-firewalld.yml
+    {{- if and (not .UseExternalDNSServer) .NewRegistryDomainName }}
+    - actionType: shell
+      action: echo "{{ .BootstraperNodeIP }}  {{ .NewRegistryDomainName }}" >> /etc/hosts
+    - actionType: playbook
+      action: update-hosts.yml
+      extraArgs: '-e ip="{{ .BootstraperNodeIP }}" -e host="{{ .NewRegistryDomainName }}"'
+    {{- end }}
+    {{- if .UseExternalDNSServer }}
+    - actionType: shell
+      action: echo "ping connection test" ; ping -c 10 -t 800 {{ .NewRegistryDomainName }}
+    {{- end }}
+    {{- if and .RepoConfig (ne .RepoConfig.AccessType "none") }}
+    - actionType: playbook
+      action: enable-repo.yml
+      extraArgs: |
+        -e "{repo_list: [{{range $i, $v := .RepoConfig.RepoURLs}}{{if $i}},{{end}}'{{$v}}'{{end}}]}"
+    {{- end }}
+    - actionType: playbook
+      action: remove-pkgs.yml
+    - actionType: playbook
+      action: tune-sys-param.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    {{- if .SkipContainerRuntimeProvision }}
+    - actionType: shell
+      action: "sed -i 's#role: container-engine/docker#{ role: container-engine/docker, tags: docker-engine }#' roles/container-engine/cri-dockerd/meta/main.yml"
+    - actionType: playbook
+      action: config-insecure-registry.yml
+    {{- end }}
+    - actionType: playbook
+      action: mount-xfs-pquota.yml
+    - actionType: playbook
+      action: ubuntu-prehook.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    - actionType: playbook
+      action: ensure-kube-resolv-conf.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    {{- if .EnableNodeSysctlTuning }}
+    - actionType: playbook
+      action: enable-nf-conntrack.yml
+    {{- end }}
+    - actionType: playbook
+      action: rh8-compat.yml
+    - actionType: playbook
+      action: strip-kylin-version.yml
+  postHook:
+    {{- if eq .RenewCertsMode "onetime" }}
+    - actionType: playbook
+      action: renew-certs.yml
+      extraArgs: -e valid_days={{ .OneTimeValidDays }}
+    {{- end }}
+    - actionType: playbook
+      action: kubeconfig.yml
+    - actionType: playbook
+      action: cluster-info.yml
+    - actionType: playbook
+      action: config-docker-cgroup-driver-for-kylinSP2.yml
+{{- end }}

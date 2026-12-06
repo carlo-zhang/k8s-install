@@ -1,0 +1,726 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{.ClusterName}}-hosts-conf
+  namespace: kubean-system
+data:
+  hosts.yml: |
+    all:
+      hosts: {{ $PrivateKey := .PrivateKeyEncode }} {{ range .NodeList }}
+        {{ .NodeName }}:
+            ip: {{ .Ip }}
+            access_ip: {{ .Ip }}
+            ansible_host: {{ .Ip }}
+            {{- if and (ne .AnsibleUser "") }}
+            ansible_connection: ssh
+            ansible_user: {{ .AnsibleUser }}
+            {{- if and (ne .AnsiblePass "") (eq $PrivateKey "") }}
+            ansible_password: "{{ .AnsiblePass }}"
+            {{- end -}}
+            {{- if .AnsibleSSHPort }}
+            ansible_ssh_port: "{{ .AnsibleSSHPort }}"
+            {{- end -}}
+            {{ range $k, $v := .AnsibleExtraArgsMap }}
+            {{ $k }}: "{{ $v }}"
+            {{- end -}}
+            {{- if and (ne .AnsibleUser "root") (ne .AnsiblePass "") }}
+            ansible_become_password: "{{ .AnsiblePass }}"
+            {{- end -}}
+            {{- if ne (len .NodeTaints) 0 }}
+            node_taints:
+            {{- range .NodeTaints }}
+              - "{{ . }}"
+            {{- end -}}
+            {{- end -}}
+            {{- if ne (len .NodeLabels) 0 }}
+            node_labels:
+            {{ range $k, $v := .NodeLabels -}}
+            {{ $k | indent 2 }}: {{ $v }}
+            {{ end }}
+            {{- end -}}
+            {{- end -}}
+            {{- end }}
+      children:
+        kube_control_plane:
+          hosts: {{range .MasterNodes}}
+            {{.}}:  {{end}}
+        kube_node:
+          hosts: {{range .WorkerNodes}}
+            {{.}}:  {{end}}
+        etcd:
+          hosts: {{range .EtcdNodes}}
+            {{.}}: {{end}}
+        k8s_cluster:
+          children:
+            kube_control_plane:
+            kube_node:
+        calico_rr:
+          hosts: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{.ClusterName}}-vars-conf
+  namespace: kubean-system
+data:
+  group_vars.yml: |
+    {{ if .KubeVersion }}
+    kube_version: {{ .KubeVersion }}
+    {{ end }}
+
+    container_manager: {{ or .CRI "containerd" }}
+
+    {{ if .CRIVersion }}
+    {{ if eq .CRI "containerd" }}
+    containerd_version: {{ .CRIVersion }}
+    {{ else if eq .CRI "docker" }}
+    docker_version: "{{ .CRIVersion }}"
+    {{ else }}{{ end }}
+    {{ end }}
+
+    {{- if .ImageRepo }}
+    {{ if or (eq .CRI "containerd") (eq .CRI "") }}
+    containerd_base_runtime_spec_rlimit_nofile: 65535
+    containerd_registries_mirrors:
+    {{ range $imageRepo := .InsecureRegistryList }}
+      - prefix: "{{ regexReplaceAll "https?://([^/]*)/?.*" $imageRepo "${1}" }}"
+        mirrors:
+          - host: "{{ regexReplaceAll "(https?://)([^/]*)/?.*" $imageRepo "${1}${2}" }}"
+            capabilities: ["pull", "resolve"]
+            skip_verify: true
+    {{ end }}
+
+    #keep containerd_insecure_registries for compatibility; kubespray will not support containerd_insecure_registries but containerd_registries_mirrors after v2.23.0
+    containerd_insecure_registries:
+    {{ range $imageRepo := .InsecureRegistryList }}
+      "{{ regexReplaceAll "https?://([^/]*)/?.*" $imageRepo "${1}" }}": "{{ regexReplaceAll "(https?://)([^/]*)/?.*" $imageRepo "${1}${2}" }}"
+    {{ end }}
+
+    {{ else if eq .CRI "docker" }}
+    docker_insecure_registries:
+    {{ range $imageRepo := .InsecureRegistryList }}
+      - "{{ $imageRepo }}"
+    {{ end }}
+    docker_registry_mirrors:
+      - "{{ .ImageRepo }}"
+    {{ else }}{{ end }}
+    {{ end -}}
+
+    {{ if .ExternalRegistryUsername }}
+    containerd_registry_auth:
+      - registry: {{ regexReplaceAll "https?://([^/]*)/?.*" .ExternalRegistry "${1}" }}
+        username: {{ .ExternalRegistryUsername }}
+        password: {{ .ExternalRegistryPassword }}
+    {{ end }}
+
+    #k8s_image_pull_policy: IfNotPresent
+    cni_bin_owner: root
+    kube_network_plugin: {{ or .NetworkMode "calico" }}
+    #kube_network_plugin_multus: false
+    #kube_apiserver_port: 6443
+    kube_proxy_mode: iptables
+    enable_nodelocaldns: false
+    etcd_deployment_type: kubeadm
+    #metrics_server_enabled: false
+    etcd_listen_metrics_urls: "http://0.0.0.0:2381"
+
+    {{- if eq .RenewCertsMode "cyclical" }}
+    auto_renew_certificates: true
+    {{ end -}}
+
+    {{ if eq (len .NodeList) 1 }}
+    kubelet_max_pods: 200
+    {{ else }}
+    kubelet_max_pods: 180
+    {{ end }}
+    local_path_provisioner_enabled: true
+    {{- if .ImageRepo }}
+    local_path_provisioner_helper_image_repo: {{ regexReplaceAll "https?://" .ImageRepo "" }}/docker.io/library/busybox
+    {{ else }}
+    {{ if not .UseOriginalRepo }}
+    local_path_provisioner_helper_image_repo: docker.io/busybox
+    {{ end -}}
+    {{ end -}}
+    local_path_provisioner_helper_image_tag: "1.34.1"
+    #calico_cni_name: k8s-pod-network
+
+    calico_feature_detect_override: "ChecksumOffloadBroken=true"
+
+    kube_pods_subnet: {{ or .ClusterCIDR "10.233.64.0/18" }}
+    kube_service_addresses: {{ or .ServiceCIDR "10.233.0.0/18" }}
+    #kube_vip_enabled: false
+    #kube_vip_address: ??
+
+    ## NTP Settings
+    # Start the ntpd or chrony service and enable it at system boot.
+    ntp_enabled: true
+    #ntp_timezone: Asia/Shanghai
+
+    {{ if gt (len .NTPServers) 0 }}
+    ntp_manage_config: true
+    ntp_servers: {{ range .NTPServers }}
+    - "{{ .}} iburst"{{ end }}
+    {{ end -}}
+
+    {{ if .OfflineMode }}
+    rhel_enable_repos: false
+    {{ end }}
+
+    {{ if .AuditConfig.LogPath }}
+    # audit log config
+    kubernetes_audit: true
+    audit_log_path: {{ or .AuditConfig.LogPath "/var/log/audit/kube-apiserver-audit.log" }}
+    audit_log_hostpath: {{ or .AuditConfig.LogHostPath "/var/log/kubernetes/audit" }}
+    audit_policy_file: {{ or .AuditConfig.PolicyFile "/etc/kubernetes/audit-policy/apiserver-audit-policy.yaml" }}
+    audit_log_maxage: {{ or .AuditConfig.LogMaxAge 30 }}
+    audit_log_maxbackups: {{ or .AuditConfig.LogMaxBackups 10 }}
+    audit_log_maxsize: {{ or .AuditConfig.LogMaxSize 100 }}
+    {{ if .AuditConfig.PolicyCustomRules }}
+    audit_policy_custom_rules: |
+{{ .AuditConfig.PolicyCustomRules | indent 6 }}
+    {{ end }}
+    {{ end }}
+
+    default_sysctl:
+      - { name: kernel.pid_max, value: 4194304 }
+      - { name: net.ipv4.conf.all.rp_filter, value: 0 }
+      - { name: net.ipv4.conf.default.rp_filter, value: 0 }
+    recommend_sysctl:
+      - { name: net.netfilter.nf_conntrack_max, value: 1048576 }
+      - { name: fs.inotify.max_user_watches, value: 65536 }
+      - { name: fs.inotify.max_user_instances, value: 8192 }
+      - { name: net.ipv4.neigh.default.gc_thresh1, value: 8192 }
+      - { name: net.ipv4.neigh.default.gc_thresh2, value: 32768 }
+      - { name: net.ipv4.neigh.default.gc_thresh3, value: 65536 }
+      - { name: net.ipv6.neigh.default.gc_thresh1, value: 8192 }
+      - { name: net.ipv6.neigh.default.gc_thresh2, value: 32768 }
+      - { name: net.ipv6.neigh.default.gc_thresh3, value: 65536 }
+    extra_sysctl: []
+    additional_sysctl: "{{ "{{ default_sysctl | union(recommend_sysctl) | union(extra_sysctl) if node_sysctl_tuning else default_sysctl }}" }}"
+    node_sysctl_tuning: false
+
+    {{ if eq .CRI "docker" }}
+    {{ if eq .RepoConfig.RepoType "centos" }}
+    docker_rh_repo_base_url: "{{ index .RepoConfig.RepoURLs 0 | replace "\\$" "$" }}"
+    docker_rh_repo_gpgkey: ""
+    {{ else if eq .RepoConfig.RepoType "debian" }}
+    docker_debian_repo_base_url: "{{ index .RepoConfig.RepoURLs 0 | replace "\\$" "$" }}"
+    docker_debian_repo_gpgkey: ""
+    {{ else if eq .RepoConfig.RepoType "ubuntu" }}
+    docker_ubuntu_repo_base_url: "{{ index .RepoConfig.RepoURLs 0 }}"
+    docker_ubuntu_repo_gpgkey: ""
+    docker_repo_key_info:
+      url: "{{ "{{ docker_ubuntu_repo_gpgkey }}" }}"
+      repo_keys: []
+    docker_repo_info:
+      repos: "{{ "{{ docker_ubuntu_repo_base_url }}" }}"
+    {{ else }}{{ end }}
+    {{ end -}}
+
+    # Download Config
+    {{ if eq (len .NodeList) 1 }}
+    download_run_once: false
+    {{ else }}
+    download_run_once: true
+    {{ end }}
+    download_container: false
+    #download_force_cache: true
+    #download_localhost: true
+    {{- range .NodeList }}
+      {{- $become := index .AnsibleExtraArgsMap "ansible_become" }}
+      {{- $become_user := index .AnsibleExtraArgsMap "ansible_become_user" }}
+      {{- if and (ne .AnsibleUser "root") (eq $become "true") (or (eq $become_user "") (ne $become_user .AnsibleUser)) }}
+    download_run_once: false
+    download_force_cache: false
+    download_localhost: false
+      {{- end }}
+    {{- end }}
+    unsafe_show_logs: true
+    # offline
+    {{ if .ImageRepo }}
+    registry_host: "{{ regexReplaceAll "https?://" .ImageRepo "" }}"
+    kube_image_repo: "{{ "{{registry_host}}" }}/registry.k8s.io" # align with kubespray-image/images-*.list
+    gcr_image_repo: "{{ "{{registry_host}}" }}/gcr.io"
+    github_image_repo: "{{ "{{registry_host}}" }}/ghcr.io"
+    docker_image_repo: "{{ "{{registry_host}}" }}/docker.io"
+    quay_image_repo: "{{ "{{registry_host}}" }}/quay.io"
+    {{ else if not .UseOriginalRepo }}
+    gcr_image_repo: "gcr.io"
+    kube_image_repo: "registry.k8s.io"
+    docker_image_repo: "docker.io"
+    quay_image_repo: "quay.io"
+    github_image_repo: "ghcr.io"
+    {{ end -}}
+
+    {{ if not .UseOriginalRepo }}
+    {{ if .BinaryRepo }}
+    github_url: {{.BinaryRepo}}/github.com
+    dl_k8s_io_url: {{.BinaryRepo}}/dl.k8s.io
+    storage_googleapis_url: {{.BinaryRepo}}/storage.googleapis.com
+    get_helm_url: {{.BinaryRepo}}/get.helm.sh
+    {{ else }}
+    github_url: https://github.com
+    dl_k8s_io_url: https://dl.k8s.io
+    storage_googleapis_url: https://storage.googleapis.com
+    get_helm_url: https://get.helm.sh
+    {{ end }}
+    {{ end }}
+
+    ubuntu_kernel_unattended_upgrades_disabled: true
+    ubuntu_stop_unattended_upgrades: true
+    kube_resolv_conf: "{{ "{{ kube_config_dir}}" }}/pod-resolv.conf"
+
+{{ .KubeanConfig | indent 4 }}
+---
+{{ if .PrivateKeyEncode }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{.ClusterName}}-ssh-auth
+  namespace: kubean-system
+type: kubernetes.io/ssh-auth
+data:
+  ssh-privatekey: |
+    {{ .PrivateKeyEncode }}
+{{ end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: update-kubeconf
+  namespace: kubean-system
+  labels:
+    kubean.io/action: update-kubeconf
+data:
+  update-kubeconf: |-
+    #!/bin/bash
+    set -e
+
+    cluster={{.ClusterName}}
+    sprayjob_image=$SPRAYJOB_IMAGE
+
+    if [ -z "$sprayjob_image" ]; then
+      sprayjob_image=$(kubectl get clusteroperation -ojsonpath='{.items[*].spec.image}' | awk '{print $1}')
+    fi
+    hosts_conf_name=$(kubectl get cluster $cluster -ojsonpath='{.spec.hostsConfRef.name}')
+    hosts_conf_namespace=$(kubectl get cluster $cluster -ojsonpath='{.spec.hostsConfRef.namespace}')
+    vars_conf_name=$(kubectl get cluster $cluster -ojsonpath='{.spec.varsConfRef.name}')
+    vars_conf_namespace=$(kubectl get cluster $cluster -ojsonpath='{.spec.varsConfRef.namespace}')
+
+    vars_conf=$(kubectl get cm -n $vars_conf_namespace $vars_conf_name -ojsonpath='{.data.group_vars\.yml}')
+    if [ -z "$kube_vip_address" ]; then
+      kube_vip_address=$(yq '.kube_vip_address // ""' <<<"$vars_conf")
+    fi
+
+    extra_args=
+    if [ -n "$kube_vip_address" ]; then
+      extra_args+="-e kube_vip_address=$kube_vip_address"
+    fi
+
+    clusterops_name=
+    while [ -z "$clusterops_name" ] || kubectl get clusteroperation $clusterops_name &>/dev/null; do
+      clusterops_name=$cluster-update-kubeconfig-$(head /dev/urandom | sha256sum | cut -c 1-7)
+    done
+
+    kubectl apply -f - << EOF
+    apiVersion: kubean.io/v1alpha1
+    kind: ClusterOperation
+    metadata:
+      name: $clusterops_name
+    spec:
+      cluster: $cluster
+      action: kubeconfig.yml
+      actionSource: builtin
+      actionType: playbook
+      activeDeadlineSeconds: 21600
+      extraArgs: "$extra_args"
+      hostsConfRef:
+        name: $hosts_conf_name
+        namespace: $hosts_conf_namespace
+      varsConfRef:
+        name: $vars_conf_name
+        namespace: $vars_conf_namespace
+      image: $sprayjob_image
+    EOF
+
+    echo "Waiting for job completed..."
+    while sleep 1; do
+      status=$(kubectl get clusteroperations.kubean.io/$clusterops_name -ojsonpath='{.status.status}')
+      if [ "$status" == "Succeeded" ]; then
+        echo "Job completed"
+        exit
+      elif [ "$status" == "Failed" ]; then
+        echo "Job failed, please check the logs:"
+        kubectl logs -n kubean-system job/$(kubectl get clusteroperations.kubean.io/$clusterops_name -ojsonpath='{.status.jobRef.name}')
+        exit 1
+      fi
+    done
+---
+apiVersion: kubean.io/v1alpha1
+kind: Cluster
+metadata:
+  name: {{.ClusterName}}
+  labels:
+    clusterName: {{.ClusterName}}
+spec:
+  hostsConfRef:
+    namespace: kubean-system
+    name: {{.ClusterName}}-hosts-conf
+  varsConfRef:
+    namespace: kubean-system
+    name: {{.ClusterName}}-vars-conf
+{{- if .PrivateKeyEncode }}
+  sshAuthRef:
+    namespace: kubean-system
+    name: {{.ClusterName}}-ssh-auth
+{{ end }}
+---
+{{- if eq .ClusterOpsMode "upgrade" }}
+apiVersion: kubean.io/v1alpha1
+kind: ClusterOperation
+metadata:
+  name: {{.ClusterName}}-ops
+  labels:
+    clusterName: {{.ClusterName}}
+spec:
+  cluster: {{.ClusterName}}
+  {{- if .UseOriginalRepo }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else if .KuBeanJobImageRepo }}
+  image: {{ regexReplaceAll "https?://" .KuBeanJobImageRepo "" }}/ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- end }}
+  activeDeadlineSeconds: 21600
+  actionType: playbook
+  action: upgrade-cluster.yml
+  extraArgs:
+    {{- if .AnsibleVerbose }} -vvv {{ end }}
+    {{- if .SkipContainerRuntimeProvision }} --skip-tags docker-engine {{ end }}
+  preHook:
+    - actionType: playbook
+      action: ping.yml
+    {{- if .SkipContainerRuntimeProvision }}
+    - actionType: shell
+      action: "sed -i 's#role: container-engine/docker#{ role: container-engine/docker, tags: docker-engine }#' roles/container-engine/cri-dockerd/meta/main.yml"
+    - actionType: playbook
+      action: config-insecure-registry.yml
+    {{- end }}
+    - actionType: playbook
+      action: ensure-kube-resolv-conf.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    - actionType: playbook
+      action: rh8-compat.yml
+    - actionType: playbook
+      action: strip-kylin-version.yml
+  postHook:
+    - actionType: playbook
+      action: cluster-info.yml
+{{- end }}
+---
+{{- if eq .ClusterOpsMode "install" }}
+apiVersion: kubean.io/v1alpha1
+kind: ClusterOperation
+metadata:
+  name: {{.ClusterName}}-ops
+  labels:
+    clusterName: {{.ClusterName}}
+spec:
+  cluster: {{.ClusterName}}
+  {{- if .UseOriginalRepo }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else if .KuBeanJobImageRepo }}
+  image: {{ regexReplaceAll "https?://" .KuBeanJobImageRepo "" }}/ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- end }}
+  activeDeadlineSeconds: 21600
+  actionType: playbook
+  action: cluster.yml
+  extraArgs:
+    {{- if .AnsibleVerbose }} -vvv {{ end }}
+    {{- if .SkipContainerRuntimeProvision }} --skip-tags docker-engine {{ end }}
+  preHook:
+    - actionType: playbook
+      action: check-user-privilege.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    {{- if .EnableHwameistor }}
+    - actionType: playbook
+      action: check-hwameistor-dependency.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    {{- end }}
+    - actionType: playbook
+      action: ping.yml
+    - actionType: playbook
+      action: disable-firewalld.yml
+    {{- if and (not .UseExternalDNSServer) .NewRegistryDomainName }}
+    - actionType: shell
+      action: echo "{{ .BootstraperNodeIP }}  {{ .NewRegistryDomainName }}" >> /etc/hosts
+    - actionType: playbook
+      action: update-hosts.yml
+      extraArgs: '-e ip="{{ .BootstraperNodeIP }}" -e host="{{ .NewRegistryDomainName }}"'
+    {{- end }}
+    {{- if .UseExternalDNSServer }}
+    - actionType: shell
+      action: echo "ping connection test" ; ping -c 10 -t 800 {{ .NewRegistryDomainName }}
+    {{- end }}
+    {{- if and .RepoConfig (ne .RepoConfig.AccessType "none") }}
+    - actionType: playbook
+      action: enable-repo.yml
+      extraArgs: |
+        -e "{repo_list: [{{range $i, $v := .RepoConfig.RepoURLs}}{{if $i}},{{end}}'{{$v}}'{{end}}]}"
+    {{- end }}
+    - actionType: playbook
+      action: remove-pkgs.yml
+    - actionType: playbook
+      action: tune-sys-param.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    {{- if .SkipContainerRuntimeProvision }}
+    - actionType: shell
+      action: "sed -i 's#role: container-engine/docker#{ role: container-engine/docker, tags: docker-engine }#' roles/container-engine/cri-dockerd/meta/main.yml"
+    - actionType: playbook
+      action: config-insecure-registry.yml
+    {{- end }}
+    - actionType: playbook
+      action: mount-xfs-pquota.yml
+    - actionType: playbook
+      action: ubuntu-prehook.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    - actionType: playbook
+      action: ensure-kube-resolv-conf.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    {{- if .EnableNodeSysctlTuning }}
+    - actionType: playbook
+      action: enable-nf-conntrack.yml
+    {{- end }}
+    - actionType: playbook
+      action: rh8-compat.yml
+    - actionType: playbook
+      action: strip-kylin-version.yml
+  postHook:
+    {{- if eq .RenewCertsMode "onetime" }}
+    - actionType: playbook
+      action: renew-certs.yml
+      extraArgs: -e valid_days={{ .OneTimeValidDays }}
+    {{- end }}
+    - actionType: playbook
+      action: kubeconfig.yml
+    - actionType: playbook
+      action: cluster-info.yml
+    - actionType: playbook
+      action: config-docker-cgroup-driver-for-kylinSP2.yml
+{{- end }}
+---
+{{- if eq .ClusterOpsMode "reset" }}
+apiVersion: kubean.io/v1alpha1
+kind: ClusterOperation
+metadata:
+  name: {{.ClusterName}}-ops
+  labels:
+    clusterName: {{.ClusterName}}
+spec:
+  cluster: {{.ClusterName}}
+  {{- if .UseOriginalRepo }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else if .KuBeanJobImageRepo }}
+  image: {{ regexReplaceAll "https?://" .KuBeanJobImageRepo "" }}/ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- end }}
+  activeDeadlineSeconds: 3000
+  actionType: playbook
+  action: reset.yml
+  {{- if .AnsibleVerbose }}
+  extraArgs: -vvv
+  {{- end }}
+  preHook:
+    - actionType: playbook
+      action: ping.yml
+    - actionType: shell
+      action: echo 'Perform Reset Playbook'
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k8spb1
+  namespace: kubean-system
+  labels:
+    kubean.io/actionSource: configmap
+data:
+  check-user-privilege.yml: |
+    - hosts: k8s_cluster
+      gather_facts: false
+      any_errors_fatal: "{{ "{{ any_errors_fatal | default(true) }}" }}"
+      become: false
+      tasks:
+        - block:
+          - name: Check sudo package installed
+            shell: "command -v sudo"
+            register: sudo_pkg
+            ignore_errors: true
+
+          - name: Stop if sudo package not installed
+            assert:
+              that: sudo_pkg.rc == 0
+              msg: "sudo package may not installed."
+
+          - name: Check user privilege
+            shell: "echo | sudo -S -v"
+            register: user_privilege
+            ignore_errors: true
+
+          - name: Stop if user do not have sudo privilege
+            assert:
+              that: user_privilege.rc == 0 or user_privilege.stderr.find('not run sudo') == -1
+              msg: "User {{ "{{ ansible_user }}" }} do not have sudo privilege."
+          when: ansible_user != "root"
+  tune-sys-param.yml: |
+    - hosts: k8s_cluster
+      gather_facts: false
+      any_errors_fatal: "{{ "{{ any_errors_fatal | default(true) }}" }}"
+      become: true
+      vars:
+        sysctl_file_path: /etc/sysctl.d/99-sysctl.conf
+      tasks:
+        # Increase the inotify capacity required by controller-heavy clusters.
+        - name: Set sysctl variables for Rocky 9
+          ansible.posix.sysctl:
+            sysctl_file: "{{ "{{ sysctl_file_path }}" }}"
+            name: "fs.inotify.max_user_instances"
+            value: "8192"
+            state: present
+            reload: yes
+          when: ansible_distribution == "Rocky" and ansible_distribution_major_version == "9"
+  ubuntu-prehook.yml: |
+    - hosts: k8s_cluster
+      gather_facts: true
+      any_errors_fatal: "{{ "{{ any_errors_fatal | default(true) }}" }}"
+      become: true
+      vars:
+        sysctl_file_path: /etc/sysctl.d/99-sysctl.conf
+        additional_sysctl: []
+      tasks:
+      - name: Something for Ubuntu 22.04
+        when:
+        - ansible_distribution == 'Ubuntu'
+        - ansible_distribution_version is version_compare('22.04', '==')
+        block:
+          - name: Ensure systemd-resolved is enabled
+            systemd:
+              name: systemd-resolved
+              enabled: yes
+              state: started
+              daemon_reload: yes
+            ignore_errors: yes
+          - name: Make sure sysctl file path folder exists
+            file:
+              name: "{{ "{{ sysctl_file_path | dirname }}" }}"
+              state: directory
+              mode: 0755
+          - name: Set kernel parameters
+            sysctl:
+              sysctl_file: "{{ "{{ sysctl_file_path }}" }}"
+              name: "{{ "{{ item.name }}" }}"
+              value: "{{ "{{ item.value }}" }}"
+              sysctl_set: yes
+              reload: yes
+            with_items:
+            - { name: fs.inotify.max_user_watches, value: 65536 }
+            - { name: fs.inotify.max_user_instances, value: 8192 }
+            when:
+            - "'fs.inotify.max_user_watches' not in (additional_sysctl | map(attribute='name') | list)"
+            - "'fs.inotify.max_user_instances' not in (additional_sysctl | map(attribute='name') | list)"
+  ensure-kube-resolv-conf.yml: |-
+    - name: Ensure kube_resolv_conf exists
+      hosts: k8s_cluster,etcd
+      gather_facts: true
+      any_errors_fatal: "{{ "{{ any_errors_fatal | default(true) }}" }}"
+      become: true
+      vars:
+        kube_config_dir: /etc/kubernetes
+        upstream_dns_servers: []
+      roles:
+      - kubespray-defaults
+      tasks:
+      - name: Ensure kube_resolv_conf exists
+        when: kube_resolv_conf is defined and kube_resolv_conf != ""
+        block:
+        - name: Check if kube_resolv_conf exists
+          stat:
+            path: "{{ "{{ kube_resolv_conf }}" }}"
+          register: kube_resolv_conf_stat
+        - name: Ensure kube_resolv_conf directory exists
+          file:
+            path: "{{ "{{ kube_resolv_conf | dirname }}" }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          when: not kube_resolv_conf_stat.stat.exists
+
+        - name: Check if systemd-resolved is running
+          systemd_service:
+            name: systemd-resolved
+          register: systemd_resolved_status
+          check_mode: true
+          failed_when: false
+          when: not kube_resolv_conf_stat.stat.exists
+
+        - name: Get resovlectl_nameservers
+          when:
+          - not kube_resolv_conf_stat.stat.exists
+          - systemd_resolved_status.status.SubState == 'running'
+          block:
+          - name: Get resovlectl_nameservers
+            shell: |
+              resolvectl dns | awk -F : '{print $2}' | sed ':a;N;s/\n/ /;ba'
+            register: resovlectl_nameservers_result
+          - name: Set resovlectl_nameservers
+            set_fact:
+              resovlectl_nameservers: "{{ "{{ resovlectl_nameservers_result.stdout | split(' ') }}" }}"
+
+        - name: Import specific task from kubernetes/preinstall role
+          import_role:
+            name: kubernetes/preinstall
+            tasks_from: 0020-set_facts.yml
+          when: not kube_resolv_conf_stat.stat.exists
+
+        - name: Write nameservers to kube_resolv_conf
+          vars:
+            resovlectl_nameservers: []
+          blockinfile:
+            path: "{{ "{{ kube_resolv_conf }}" }}"
+            block: |
+              {% for item in upstream_dns_servers %}
+              nameserver {{ "{{ item }}" }}
+              {% endfor %}
+              {% for item in (((configured_nameservers + resovlectl_nameservers) | unique | select | list | difference([skydns_server]) | reject('search', '^127\.'))[:2] if not disable_host_nameservers else []) %}
+              nameserver {{ "{{ item }}" }}
+              {% endfor %}
+            create: true
+            owner: root
+            group: root
+            mode: '0644'
+            insertbefore: BOF
+            marker: "# Ansible entries {mark}"
+          when: not kube_resolv_conf_stat.stat.exists

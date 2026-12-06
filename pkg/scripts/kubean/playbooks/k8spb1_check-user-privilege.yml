@@ -1,0 +1,26 @@
+- hosts: k8s_cluster
+  gather_facts: false
+  any_errors_fatal: "{{ any_errors_fatal | default(true) }}"
+  become: false
+  tasks:
+    - block:
+      - name: Check sudo package installed
+        shell: "command -v sudo"
+        register: sudo_pkg
+        ignore_errors: true
+
+      - name: Stop if sudo package not installed
+        assert:
+          that: sudo_pkg.rc == 0
+          msg: "sudo package may not installed."
+
+      - name: Check user privilege
+        shell: "echo | sudo -S -v"
+        register: user_privilege
+        ignore_errors: true
+
+      - name: Stop if user do not have sudo privilege
+        assert:
+          that: user_privilege.rc == 0 or user_privilege.stderr.find('not run sudo') == -1
+          msg: "User {{ ansible_user }} do not have sudo privilege."
+      when: ansible_user != "root"

@@ -1,0 +1,97 @@
+name: build complete offline bundles
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Profile name from profiles/bundles.json, or all
+        required: true
+        default: ubuntu-2404-amd64
+      use_daocloud:
+        description: Use DaoCloud download and registry acceleration
+        type: boolean
+        default: true
+      publish_release:
+        description: Attach split files to a GitHub Release (tag builds only)
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: select
+        env:
+          PROFILE: ${{ inputs.profile || 'all' }}
+        run: |
+          if [ "$PROFILE" = all ]; then
+            matrix=$(jq -c . profiles/bundles.json)
+          else
+            matrix=$(jq -c --arg name "$PROFILE" '{include: [.include[] | select(.name == $name)]}' profiles/bundles.json)
+            test "$(jq '.include | length' <<<"$matrix")" -eq 1
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  bundle:
+    needs: matrix
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
+    runs-on: [self-hosted, linux, x64, k8s-install-builder]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build installer
+        run: |
+          mkdir -p dist
+          printf '%s' "${GITHUB_REF_NAME:-dev}" > pkg/version/version
+          CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} \
+            go build -trimpath -ldflags='-s -w' -o dist/k8s-install ./main.go
+      - name: Build complete offline bundle
+        env:
+          OUTPUT_DIR: ${{ runner.temp }}/k8s-install-output
+        run: |
+          use_daocloud=true
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            use_daocloud="${{ inputs.use_daocloud }}"
+          fi
+          hack/build-airgap-bundle.sh \
+            --kubean-version=v${{ matrix.kubean }} \
+            --k8s-version=v${{ matrix.kubernetes }} \
+            --os=${{ matrix.os }} \
+            --arch=${{ matrix.arch }} \
+            --use-daocloud="$use_daocloud" \
+            --installer-binary=dist/k8s-install
+          mkdir -p dist/offline/${{ matrix.name }}
+          mv "$OUTPUT_DIR"/*.tar "$OUTPUT_DIR"/*.sha256 dist/offline/${{ matrix.name }}/
+          split -b 1900m -d -a 3 \
+            dist/offline/${{ matrix.name }}/*.tar \
+            dist/offline/${{ matrix.name }}/${{ matrix.name }}.tar.part-
+          rm dist/offline/${{ matrix.name }}/*.tar
+          (cd dist/offline/${{ matrix.name }} && sha256sum * > PARTS-SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/offline/${{ matrix.name }}/
+          compression-level: 0
+          retention-days: 14
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/') && (inputs.publish_release == true || github.event_name == 'push')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
+            gh release create "${GITHUB_REF_NAME}" --generate-notes || \
+            gh release view "${GITHUB_REF_NAME}" >/dev/null
+          gh release upload "${GITHUB_REF_NAME}" dist/offline/${{ matrix.name }}/* --clobber

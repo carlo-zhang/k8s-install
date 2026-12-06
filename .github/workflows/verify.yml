@@ -1,0 +1,50 @@
+name: verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.read.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: echo "matrix=$(jq -c . profiles/bundles.json)" >> "$GITHUB_OUTPUT"
+
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test ./pkg/cmddef ./pkg/config ./pkg/feature ./pkg/utils
+      - run: go build -o /tmp/k8s-install ./main.go
+      - run: bash test/e2e/smoke.sh /tmp/k8s-install
+      - run: bash -n hack/build-airgap-bundle.sh
+      - run: jq -e '.include | length > 0' profiles/bundles.json
+
+  profiles:
+    needs: matrix
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate official Kubean assets and support matrix
+        run: |
+          hack/build-airgap-bundle.sh \
+            --kubean-version=v${{ matrix.kubean }} \
+            --k8s-version=v${{ matrix.kubernetes }} \
+            --os=${{ matrix.os }} \
+            --arch=${{ matrix.arch }} \
+            --plan-only

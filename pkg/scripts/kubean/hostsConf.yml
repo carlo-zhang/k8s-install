@@ -1,0 +1,59 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{.ClusterName}}-hosts-conf
+  namespace: kubean-system
+data:
+  hosts.yml: |
+    all:
+      hosts: {{ $PrivateKey := .PrivateKeyEncode }} {{ range .NodeList }}
+        {{ .NodeName }}:
+            ip: {{ .Ip }}
+            access_ip: {{ .Ip }}
+            ansible_host: {{ .Ip }}
+            {{- if and (ne .AnsibleUser "") }}
+            ansible_connection: ssh
+            ansible_user: {{ .AnsibleUser }}
+            {{- if and (ne .AnsiblePass "") (eq $PrivateKey "") }}
+            ansible_password: "{{ .AnsiblePass }}"
+            {{- end -}}
+            {{- if .AnsibleSSHPort }}
+            ansible_ssh_port: "{{ .AnsibleSSHPort }}"
+            {{- end -}}
+            {{ range $k, $v := .AnsibleExtraArgsMap }}
+            {{ $k }}: "{{ $v }}"
+            {{- end -}}
+            {{- if and (ne .AnsibleUser "root") (ne .AnsiblePass "") }}
+            ansible_become_password: "{{ .AnsiblePass }}"
+            {{- end -}}
+            {{- if ne (len .NodeTaints) 0 }}
+            node_taints:
+            {{- range .NodeTaints }}
+              - "{{ . }}"
+            {{- end -}}
+            {{- end -}}
+            {{- if ne (len .NodeLabels) 0 }}
+            node_labels:
+            {{ range $k, $v := .NodeLabels -}}
+            {{ $k | indent 2 }}: {{ $v }}
+            {{ end }}
+            {{- end -}}
+            {{- end -}}
+            {{- end }}
+      children:
+        kube_control_plane:
+          hosts: {{range .MasterNodes}}
+            {{.}}:  {{end}}
+        kube_node:
+          hosts: {{range .WorkerNodes}}
+            {{.}}:  {{end}}
+        etcd:
+          hosts: {{range .EtcdNodes}}
+            {{.}}: {{end}}
+        k8s_cluster:
+          children:
+            kube_control_plane:
+            kube_node:
+        calico_rr:
+          hosts: {}

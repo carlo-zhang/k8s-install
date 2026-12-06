@@ -1,0 +1,696 @@
+package clusterconfig
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"k8s-install/pkg/cmddef"
+	"k8s-install/pkg/utils"
+
+	"github.com/creasty/defaults"
+	yaml "gopkg.in/yaml.v2"
+)
+
+// from kubean sha256sum.txt
+var kubeanFileDigests string
+
+// //////////////////////////////////
+type KubeanHost struct {
+	NodeName string `yaml:"nodeName"`
+	Ip       string `yaml:"ip"`
+	// AccessIP string
+	// AnsibleHost string
+	AnsibleConn      string            `yaml:"ansibleConn"`
+	AnsibleUser      string            `yaml:"ansibleUser"`
+	AnsiblePass      string            `yaml:"ansiblePass"`
+	AnsibleSSHPort   string            `yaml:"ansibleSSHPort"`
+	AnsibleExtraArgs string            `yaml:"ansibleExtraArgs"`
+	NodeTaints       []string          `yaml:"nodeTaints"`
+	NodeLabels       map[string]string `yaml:"nodeLabels"`
+}
+
+func (host *KubeanHost) AnsibleExtraArgsMap() map[string]string {
+	result := map[string]string{}
+	if host.AnsibleExtraArgs != "" {
+		pattern := regexp.MustCompile("[a-zA-Z0-9_]+='[^']+'") // k='v'
+		kvSlice := pattern.FindAllString(host.AnsibleExtraArgs, -1)
+		for _, kv := range kvSlice {
+			kvResult := strings.SplitN(kv, "=", 2)
+			if len(kvResult) == 2 {
+				result[kvResult[0]] = strings.Trim(kvResult[1], "'")
+			}
+		}
+	}
+	return result
+}
+
+// AuditConfig K8S Audit Log Config
+type AuditConfig struct {
+	LogPath           string `default:"/var/log/audit/kube-apiserver-audit.log" yaml:"logPath"`
+	LogHostPath       string `default:"/var/log/kubernetes/audit" yaml:"logHostPath"`
+	PolicyFile        string `yaml:"policyFile"`
+	LogMaxAge         int    `yaml:"logMaxAge"`
+	LogMaxBackups     int    `yaml:"logMaxBackups"`
+	LogMaxSize        int    `yaml:"logMaxSize"`
+	PolicyCustomRules string `yaml:"policyCustomRules"`
+}
+
+// /////////////////////////////////
+type KubeanClusterConfig struct {
+	NodeList                      []KubeanHost
+	EtcdNodes                     []string
+	MasterNodes                   []string
+	WorkerNodes                   []string
+	PrivateKeyEncode              string
+	ClusterName                   string
+	KubeVersion                   string
+	KuBeanVersion                 string
+	KuBeanJobImageRepo            string
+	ImageRepo                     string
+	BinaryRepo                    string
+	RepoConfig                    RepoConfig
+	AuditConfig                   AuditConfig
+	NewRegistryDomainName         string
+	UseExternalDNSServer          bool
+	BootstraperNodeIP             string
+	CRI                           string
+	CRIVersion                    string
+	NetworkMode                   string // FIXME
+	ClusterCIDR                   string
+	ServiceCIDR                   string
+	NTPServers                    []string
+	AnsibleVerbose                bool
+	OfflineMode                   bool
+	ExternalRegistry              string // for containerd auth user/password , not for docker
+	ExternalRegistryUsername      string // for containerd auth user/password
+	ExternalRegistryPassword      string // for containerd auth user/password
+	InsecureRegistryList          []string
+	KubeanConfig                  string // passthrough to kubespray
+	ClusterOpsMode                cmddef.ClusterOpsMode
+	EnableHwameistor              bool
+	RenewCertsMode                RenewCertsMode
+	OneTimeValidDays              string
+	SkipContainerRuntimeProvision bool
+	UseOriginalRepo               bool
+	EnableNodeSysctlTuning        bool
+}
+
+const CurrentAPIVersion = "k8s-install.io/v1alpha1"
+
+type ResourceAccessType string
+
+const (
+	OfficialService ResourceAccessType = "official-service"
+	Builtin         ResourceAccessType = "builtin"
+	External        ResourceAccessType = "external"
+	None            ResourceAccessType = "none"
+)
+
+var (
+	EtcHostsFile         = "/etc/hosts"
+	UseExternalDNSServer = false
+)
+
+type TinderKind struct {
+	GenericValidator
+	InstanceName             string `default:"my-cluster-installer" yaml:"instanceName"`
+	ResourcesMountPath       string `default:"/home/kind" yaml:"resourcesMountPath"`
+	TimeZoneFilePath         string `default:"" yaml:"timeZoneFilePath"`
+	IPFamily                 string `default:"ipv4" yaml:"ipFamily"`
+	KubeAPIServerPort        int    `default:"16443" yaml:"kubeAPIServerPort"`
+	RegistryPort             int    `default:"443" yaml:"registryPort"`
+	MinioServerPort          int    `default:"9000" yaml:"minioServerPort"`
+	MinioConsolePort         int    `default:"9001" yaml:"minioConsolePort"`
+	ChartmuseumPort          int    `default:"8081" yaml:"chartmuseumPort"`
+	EnableBuiltinRegistry    bool
+	EnableBuiltinMinio       bool
+	EnableBuiltinChartmuseum bool
+}
+
+type CriProviderType string
+
+const (
+	Containerd CriProviderType = "containerd"
+	Docker     CriProviderType = "docker"
+)
+
+type RenewCertsMode string
+
+const (
+	Onetime  RenewCertsMode = "onetime"
+	Cyclical RenewCertsMode = "cyclical"
+)
+
+// ///////////////////////////////
+// Generated by https://zhwt.github.io/yaml-to-go/
+// From sample/ClusterConfig.yaml
+// //////////////////////////////
+type ClusterConfig struct {
+	GenericValidator
+	ApiVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
+	Metadata   struct {
+		CreationTimestamp interface{} `yaml:"creationTimestamp"`
+	} `yaml:"metadata"`
+	Spec struct {
+		LoadBalancer struct {
+			Type     string `default:"NodePort" yaml:"type"` // NodePort,metallb,cloudLB
+			SourceIP string `default:"auto" yaml:"sourceIP"` // auto,false,true
+		} `yaml:"loadBalancer"`
+		NTPServers      []string       `default:"[\"0.pool.ntp.org\",\"ntp1.aliyun.com\",\"ntp.ntsc.ac.cn\"]" yaml:"ntpServer"`
+		PrivateKeyPath  string         `yaml:"privateKeyPath"`
+		EtcdNodes       []KubeanHost   `yaml:"etcdNodes"`
+		MasterNodes     []KubeanHost   `yaml:"masterNodes"`
+		WorkerNodes     []KubeanHost   `yaml:"workerNodes"`
+		ClusterName     string         `default:"my-cluster"   yaml:"clusterName"`
+		BootstrapNode   string         `default:"auto" yaml:"bootstrapNode"`
+		TinderKind      TinderKind     `yaml:"tinderKind"`
+		FullPackagePath string         `yaml:"fullPackagePath"`
+		OSRepos         RepoConfig     `yaml:"osRepos"`
+		ImagesAndCharts ImageArtifact  `yaml:"imagesAndCharts"`
+		Binaries        BinaryResource `yaml:"binaries"`
+		KubeanConfig    string         `yaml:"kubeanConfig"`
+		KubeanVersion   string         `default:"v0.40.4" yaml:"kubeanVersion"`
+		K8SVersion      string         `default:"v1.34.7" yaml:"k8sVersion"`
+		RenewCerts      struct {
+			Mode             RenewCertsMode `default:"cyclical" yaml:"mode"`
+			OneTimeValidDays string         `default:"3650" yaml:"oneTimeValidDays"`
+		} `yaml:"renewCerts"`
+		AuditConfig AuditConfig `yaml:"auditConfig"`
+		Network     struct {
+			Cni         string `default:"calico" yaml:"cni"`
+			ClusterCIDR string `default:"10.233.64.0/18" yaml:"clusterCIDR"`
+			ServiceCIDR string `default:"10.233.0.0/18" yaml:"serviceCIDR"`
+		} `yaml:"network"`
+		Cri struct {
+			CriProvider   CriProviderType `default:"containerd" yaml:"criProvider"`
+			CriVersion    string          `yaml:"criVersion"`
+			SkipProvision bool            `yaml:"skipProvision"`
+		} `yaml:"cri"`
+		Addons struct {
+			Ingress struct {
+				Version string `yaml:"version"`
+			} `yaml:"ingress"`
+			DNS struct {
+				Type    string `yaml:"type"`
+				Version string `yaml:"version"`
+			} `yaml:"dns"`
+		} `yaml:"addons"`
+	} `yaml:"spec"`
+}
+
+func (tinderKind *TinderKind) PostValidate(cc *ClusterConfig, cmd cmddef.TopLevelCMD, flags ...cmddef.AbstractFlags) error {
+	if cc.Spec.ImagesAndCharts.AccessType == Builtin {
+		tinderKind.EnableBuiltinRegistry = true
+		tinderKind.EnableBuiltinChartmuseum = true
+	}
+	if cc.Spec.OSRepos.AccessType == Builtin || cc.Spec.Binaries.AccessType == Builtin {
+		tinderKind.EnableBuiltinMinio = true
+	}
+	if tinderKind.TimeZoneFilePath == "" {
+		timeZoneFilePath, err := filepath.EvalSymlinks("/etc/localtime")
+		if err != nil {
+			return err
+		}
+		tinderKind.TimeZoneFilePath = timeZoneFilePath
+	}
+	return nil
+}
+
+func throwMustSetError(property string, accessType ResourceAccessType) error {
+	return fmt.Errorf("%s must be set when type is %s", property, accessType)
+}
+
+func throwMustNotSetError(property string, accessType ResourceAccessType) error {
+	return fmt.Errorf("%s must not be set when type is %s", property, accessType)
+}
+
+// ///////////////////////////////////////
+func NewClusterConfig() (ClusterConfig, error) {
+	var config ClusterConfig
+	if err := defaults.Set(&config); err != nil {
+		return config, err
+	}
+	return config, nil
+}
+
+// ///////////////////////////////////////
+// Parse ClusterConfig File to struct
+// ///////////////////////////////////////
+func ParseClusterConfig(configFile string) (ClusterConfig, error) {
+	config, err := NewClusterConfig()
+	if err != nil {
+		return config, err
+	}
+	yamlFile, err := os.ReadFile(configFile)
+	if err != nil {
+		return config, err
+	}
+	err = yaml.Unmarshal(yamlFile, &config)
+	if err != nil {
+		return config, err
+	}
+	return config, nil
+}
+
+func getHostsFileContent() string {
+	hostsBytes, _ := os.ReadFile(EtcHostsFile)
+	return string(hostsBytes)
+}
+
+func (cc *ClusterConfig) DetectUseExternalDNSServer() (bool, error) {
+	hostsContent := getHostsFileContent()
+	if strings.Contains(hostsContent, " "+cc.Spec.BootstrapNode) {
+		return false, nil
+	}
+	defaultIP, err := utils.GetOutboundIP()
+	if err != nil {
+		return false, err
+	}
+	ipResult, _ := net.LookupIP(cc.Spec.BootstrapNode)
+	if len(ipResult) == 0 {
+		// no dns server to support
+		return false, nil
+	}
+	for i := range ipResult {
+		if ipResult[i].String() == defaultIP {
+			// dns server existing and ip is correct
+			return true, nil
+		}
+	}
+	// dns server existing but not found record for defaultIP
+	return false, fmt.Errorf("detect external DNS server for %s , but not found LookupIP match %s", cc.Spec.BootstrapNode, defaultIP)
+}
+
+func (cc *ClusterConfig) completeBootstrapNode() error {
+	if cc.Spec.OSRepos.AccessType != Builtin &&
+		cc.Spec.ImagesAndCharts.AccessType != Builtin &&
+		cc.Spec.Binaries.AccessType != Builtin {
+		return nil
+	}
+	if cc.Spec.BootstrapNode == "auto" {
+		defaultIP, err := utils.GetOutboundIP()
+		if err != nil {
+			return err
+		}
+		cc.Spec.BootstrapNode = defaultIP
+		return nil
+	}
+	ipReg := `^((0|[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])\.){3}(0|[1-9]\d?|1\d\d|2[0-4]\d|25[0-5])$`
+	// handle Domain name
+	if match, _ := regexp.MatchString(ipReg, cc.Spec.BootstrapNode); !match {
+		existingExternalDNSServer, err := cc.DetectUseExternalDNSServer()
+		if err != nil {
+			return err
+		}
+		if existingExternalDNSServer {
+			fmt.Println("UseExternalDNSServer true")
+			UseExternalDNSServer = true
+			return nil
+		}
+		defaultIP, err := utils.GetOutboundIP()
+		if err != nil {
+			return err
+		}
+		if !existingExternalDNSServer {
+			// support domain mode by modifying hosts
+			itemString := fmt.Sprintf("%s %s", defaultIP, cc.Spec.BootstrapNode)
+			hostsContent := getHostsFileContent()
+			if !strings.Contains(hostsContent, itemString) {
+				if err := utils.AppendFile(EtcHostsFile, itemString); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (cc *ClusterConfig) PreValidate(clusterconfig *ClusterConfig, cmd cmddef.TopLevelCMD, flags ...cmddef.AbstractFlags) error {
+	if cc.Spec.TinderKind.InstanceName == "" {
+		cc.Spec.TinderKind.InstanceName = "k8s-installer"
+	}
+	if cc.Spec.TinderKind.ResourcesMountPath == "" {
+		cc.Spec.TinderKind.ResourcesMountPath = "/var/lib/k8s-install/kind"
+	}
+	if cc.Spec.TinderKind.TimeZoneFilePath == "" {
+		cc.Spec.TinderKind.TimeZoneFilePath = "/etc/localtime"
+	}
+	if cc.Spec.TinderKind.IPFamily == "" {
+		cc.Spec.TinderKind.IPFamily = "ipv4"
+	}
+	if cc.Spec.TinderKind.KubeAPIServerPort == 0 {
+		cc.Spec.TinderKind.KubeAPIServerPort = 16443
+	}
+	if cc.Spec.TinderKind.RegistryPort == 0 {
+		cc.Spec.TinderKind.RegistryPort = 443
+	}
+	if cc.Spec.TinderKind.MinioServerPort == 0 {
+		cc.Spec.TinderKind.MinioServerPort = 9000
+	}
+	if cc.Spec.TinderKind.MinioConsolePort == 0 {
+		cc.Spec.TinderKind.MinioConsolePort = 9001
+	}
+	if cc.Spec.TinderKind.ChartmuseumPort == 0 {
+		cc.Spec.TinderKind.ChartmuseumPort = 8081
+	}
+	if cmd == cmddef.InstallApp {
+		cc.Spec.TinderKind.ResourcesMountPath = ""
+	}
+
+	if cc.Spec.Cri.CriProvider == "" {
+		cc.Spec.Cri.CriProvider = Containerd
+	}
+	if err := cc.completeBootstrapNode(); err != nil {
+		return err
+	}
+	if cmd == cmddef.ImportArtifact {
+		importArtifactArgs, err := utils.ExtractFlags[cmddef.ImportArtifactFlags](flags)
+		if err != nil {
+			return err
+		}
+		cc.Spec.FullPackagePath = importArtifactArgs.OfflinePath
+		commonFlags, err := utils.ExtractFlags[cmddef.CommonFlags](flags)
+		if err != nil {
+			return err
+		}
+		if commonFlags.ClusterConf == "" {
+			cc.Spec.ImagesAndCharts.ImageRepo = fmt.Sprintf("https://%s:%d", cc.Spec.BootstrapNode, cc.Spec.TinderKind.RegistryPort)
+			if strings.HasSuffix(cc.Spec.ImagesAndCharts.ImageRepo, ":443") { // for compatible from 080 to 090
+				cc.Spec.ImagesAndCharts.ImageRepo = strings.ReplaceAll(cc.Spec.ImagesAndCharts.ImageRepo, ":443", "")
+			}
+			cc.Spec.Binaries.RepoEndpoint = fmt.Sprintf("http://%s:%d/kubean", cc.Spec.BootstrapNode, cc.Spec.TinderKind.MinioServerPort)
+			cc.Spec.OSRepos.RepoEndpoint = fmt.Sprintf("http://%s:%d", cc.Spec.BootstrapNode, cc.Spec.TinderKind.MinioServerPort)
+		}
+	}
+	return nil
+}
+
+func (cc *ClusterConfig) PostValidate(clusterconfig *ClusterConfig, cmd cmddef.TopLevelCMD, flags ...cmddef.AbstractFlags) error {
+	if cc.Spec.TinderKind.ResourcesMountPath != "" {
+		if err := utils.PathExistsOrCreate(cc.Spec.TinderKind.ResourcesMountPath, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (cc *ClusterConfig) checkClusterName() error {
+	if len(cc.Spec.ClusterName) > 30 {
+		return fmt.Errorf("clusterName %s too long", cc.Spec.ClusterName)
+	}
+	return nil
+}
+
+// /////////////////////////////////////////
+// Validate the ClusterConfig File
+// //////////////////////////////////////////
+func (cc *ClusterConfig) Validate(clusterconfig *ClusterConfig, cmd cmddef.TopLevelCMD, flags ...cmddef.AbstractFlags) error {
+	if cc.ApiVersion != CurrentAPIVersion {
+		return fmt.Errorf("invalid apiVersion: %s, only support %s", cc.ApiVersion, CurrentAPIVersion)
+	}
+	if err := cc.checkClusterName(); err != nil {
+		return err
+	}
+	c := &cc.Spec
+	// 1. Check LoadBalancer and its association
+	if c.LoadBalancer.Type != "NodePort" &&
+		c.LoadBalancer.Type != "metallb" &&
+		c.LoadBalancer.Type != "cloudLB" {
+		return errors.New("uncognized LoadBalancer in ClusterConfig")
+	}
+	// 4. Check FullPackagePath
+	if (c.ImagesAndCharts.AccessType != OfficialService ||
+		c.Binaries.AccessType != OfficialService || c.OSRepos.AccessType != OfficialService) &&
+		cc.Spec.FullPackagePath == "" &&
+		cmd != cmddef.ImportArtifact {
+		return errors.New("fullPackagePath must be specified")
+	}
+
+	// 5. Check PrivateKeyPath or User/Password
+	allNodeLists := [][]KubeanHost{
+		c.EtcdNodes,
+		c.MasterNodes,
+		c.WorkerNodes,
+	}
+
+	for _, nodelist := range allNodeLists {
+		for _, node := range nodelist {
+			if node.AnsibleSSHPort != "" {
+				port, err := strconv.Atoi(node.AnsibleSSHPort)
+				if err != nil || port < 1 || port > 65535 {
+					return errors.New("AnsibleSSHPort error format")
+				}
+			}
+			if node.AnsibleExtraArgs != "" && len(node.AnsibleExtraArgsMap()) == 0 {
+				return errors.New("AnsibleExtraArgs error format")
+			}
+		}
+	}
+
+	if c.PrivateKeyPath == "" {
+		for _, nodelist := range allNodeLists {
+			for _, node := range nodelist {
+				if node.AnsibleUser == "" && node.AnsiblePass == "" {
+					return errors.New("please select at least one SSH access mode, fill in privateKeyPath or ansibleUser/ansiblePass")
+				}
+			}
+		}
+	}
+	if c.PrivateKeyPath != "" {
+		for _, nodelist := range allNodeLists {
+			for _, node := range nodelist {
+				if node.AnsibleUser == "" {
+					return errors.New("ansibleUser can not be empty")
+				}
+				if node.AnsibleUser != "" && node.AnsibleUser != "root" && node.AnsiblePass == "" {
+					return errors.New("when the login user is non-root, ansiblePass should have a real value")
+				}
+			}
+		}
+	}
+	// 6. Check validity for node taints
+	for _, nodes := range allNodeLists {
+		for _, node := range nodes {
+			if len(node.NodeTaints) <= 0 {
+				continue
+			}
+			//*  A taint consists of a key, value, and effect. As an argument here,
+			//   it is expressed as key=value:effect.
+			//*  The key must begin with a letter or number, and may contain letters,
+			//   numbers, hyphens, dots, and underscores, up to 253 characters.
+			//*  Optionally, the key can begin with a DNS subdomain prefix and a single '/',
+			//   like example.com/my-app.
+			//*  The value is optional. If given, it must begin with a letter or number,
+			//   and may contain letters, numbers, hyphens, dots, and underscores, up to 63 characters.
+			//*  The effect must be NoSchedule, PreferNoSchedule or NoExecute.
+			re := regexp.MustCompile(`^(([A-Za-z\d][-\w./]{0,251})?[A-Za-z\d])(=([A-Za-z\d][-\w.]{0,61})?[A-Za-z\d])?:(PreferNoSchedule|NoSchedule|NoExecute)$`)
+			for _, taint := range node.NodeTaints {
+				// Golang does not support lookaround for regular expression.
+				// So it have to do an extra check to see if there are multiple slashes
+				if slashCount := strings.Count(taint, "/"); !re.MatchString(taint) || slashCount > 1 {
+					return errors.New("node taints does not follow the specification")
+				}
+			}
+		}
+	}
+
+	if c.Cri.CriProvider == Docker && c.ImagesAndCharts.AccessType == External && len(c.ImagesAndCharts.ImageRepo) != 0 &&
+		len(c.ImagesAndCharts.ImageRepoUsername) != 0 {
+		return errors.New(" not support user/password auth in docker runtime when use external registry ") // todo
+	}
+
+	if c.FullPackagePath != "" {
+		s, err := os.Stat(c.FullPackagePath)
+		if err != nil {
+			return err
+		}
+		if !s.IsDir() {
+			return errors.New("fullPackagePath must be a directory")
+		}
+	}
+	if c.Cri.SkipProvision && c.Cri.CriProvider == Containerd {
+		return errors.New("skipProvision cannot be set to true when using containerd")
+	}
+
+	if err := ValidateExternalAvailable(cc, cmd); err != nil {
+		return err
+	}
+
+	if !c.OSRepos.SkipValidateOSPackage && c.OSRepos.OSPackagePath != "" {
+		if err := ValidateOSPackage(c.OSRepos.OSPackagePath); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func ValidateExternalAvailable(cc *ClusterConfig, installationMode cmddef.TopLevelCMD) error {
+	c := &cc.Spec
+	if c.ImagesAndCharts.AccessType == External && len(c.ImagesAndCharts.ImageRepo) != 0 && installationMode == cmddef.ClusterCreate {
+		// detect if the external registry is http or https when cluster-create mode
+		if err := DetectExternalRegistryHttpType(c.ImagesAndCharts.ImageRepo); err != nil {
+			return err
+		}
+	}
+	if c.ImagesAndCharts.AccessType == External && len(c.ImagesAndCharts.ChartRepo) != 0 && installationMode == cmddef.ClusterCreate {
+		if err := DetectExternalChartAvailable(c.ImagesAndCharts.ChartRepo); err != nil {
+			return err
+		}
+	}
+	if c.Binaries.AccessType == External && len(c.Binaries.RepoEndpoint) != 0 && installationMode == cmddef.ClusterCreate {
+		if err := DetectExternalBinaryFileHttpServiceAvailable(c.Binaries.RepoEndpoint); err != nil {
+			return err
+		}
+	}
+
+	if c.OSRepos.AccessType == External && len(c.OSRepos.RepoURLs) != 0 && installationMode == cmddef.ClusterCreate {
+		if err := DetectExternalOSRepoAvailable(c.OSRepos.RepoURLs); err != nil {
+			return err
+		}
+	}
+
+	if c.ImagesAndCharts.AccessType == External && len(c.ImagesAndCharts.ImageRepo) != 0 && c.FullPackagePath != "" && installationMode == cmddef.ImportArtifact {
+		// detect if the external registry is http or https when cluster-create mode
+		if err := DetectExternalRegistryHttpType(c.ImagesAndCharts.ImageRepo); err != nil {
+			return err
+		}
+	}
+	if c.ImagesAndCharts.AccessType == External && len(c.ImagesAndCharts.ChartRepo) != 0 && c.FullPackagePath != "" && installationMode == cmddef.ImportArtifact {
+		if err := DetectExternalChartAvailable(c.ImagesAndCharts.ChartRepo); err != nil {
+			return err
+		}
+	}
+	if c.Binaries.AccessType == External && len(c.Binaries.RepoEndpoint) != 0 && c.FullPackagePath != "" && installationMode == cmddef.ImportArtifact {
+		if err := DetectExternalBinaryFileHttpServiceAvailable(c.Binaries.RepoEndpoint); err != nil {
+			return err
+		}
+	}
+
+	if c.OSRepos.AccessType == External && len(c.OSRepos.RepoURLs) != 0 && (c.OSRepos.IsoPath != "" || c.OSRepos.OSPackagePath != "") && installationMode == cmddef.ImportArtifact {
+		if err := DetectExternalOSRepoAvailable(c.OSRepos.RepoURLs); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// ValidateOSPackage checks the os-package file is from kubean release or not.
+func ValidateOSPackage(osPackagePath string) error {
+	osPackageFile, err := os.Open(osPackagePath)
+	if err != nil {
+		return err
+	}
+	defer osPackageFile.Close()
+
+	hasher := sha256.New()
+	if _, err = io.Copy(hasher, osPackageFile); err != nil {
+		return fmt.Errorf("failed to validate os-package file %w", err)
+	}
+
+	hashSum := hasher.Sum(nil)
+	// Converts a hash value to a hexadecimal string.
+	hashString := hex.EncodeToString(hashSum)
+	osPkgDigest := strings.Split(hashString, " ")[0]
+	digestSlice := strings.Split(kubeanFileDigests, ",")
+	for _, digest := range digestSlice {
+		if digest == osPkgDigest {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("osPackage is not valid and is not from kubean release, osPkgDigest: %s, kubeanFileDigests: %s", osPkgDigest, kubeanFileDigests)
+}
+
+func detectURLAvailable(url string) int {
+	cmd := `curl  -s -o /dev/null --connect-timeout 6 --max-time 6 -w "%{http_code}" -X GET -k  ` + url
+	output, _ := exec.Command("bash", "-c", cmd).Output() // need not the error,because the curl cmd may return no-zero when http code is not 200.
+	returnCode, _ := strconv.Atoi(string(output))         // "000" "200" "400" ... or other
+	return returnCode
+}
+
+func DetectExternalRegistryHttpType(externalRegistry string) error {
+	externalRegistry = strings.ReplaceAll(externalRegistry, " ", "")
+	returnCode := detectURLAvailable(externalRegistry)
+	if returnCode == 0 {
+		return fmt.Errorf("maybe the externalImageRepo %s maybe not run within https or cannot be connected, return code: %d", externalRegistry, returnCode)
+	}
+	return nil
+}
+
+func DetectExternalChartAvailable(externalChartRepo string) error {
+	returnCode := detectURLAvailable(externalChartRepo)
+	if returnCode == 0 {
+		return fmt.Errorf("maybe the externalChartRepo %s cannot be connected, return code: %d", externalChartRepo, returnCode)
+	}
+	return nil
+}
+
+func DetectExternalBinaryFileHttpServiceAvailable(externalBinaryFileHttpService string) error {
+	returnCode := detectURLAvailable(externalBinaryFileHttpService)
+	if returnCode == 0 {
+		return fmt.Errorf("maybe the binaries.externalRepoEndpoint %s cannot be connected, return code: %d", externalBinaryFileHttpService, returnCode)
+	}
+	return nil
+}
+
+func processOSRepo(rawRepoURL string) string {
+	//"deb [trusted=yes] http://abc/ubuntu/amd64  focal/"=> "http://abc/ubuntu/amd64"
+	result := ""
+	for _, segment := range strings.Split(rawRepoURL, " ") {
+		if strings.HasPrefix(segment, "http://") {
+			result = segment
+			break
+		}
+
+		if strings.HasPrefix(segment, "https://") {
+			result = segment
+			break
+		}
+	}
+	result = strings.Trim(result, "/")
+	result = strings.Trim(result, "[")
+	result = strings.Trim(result, "]")
+	result = strings.ReplaceAll(result, "\\$", "$")
+	return result
+}
+
+func DetectExternalOSRepoAvailable(urls []string) error {
+	for i := range urls {
+		url := processOSRepo(urls[i])
+		if len(url) == 0 {
+			return fmt.Errorf("can not parse binaries.externalRepoURLs %s", urls[i])
+		}
+		returnCode := detectURLAvailable(url)
+		if returnCode == 0 {
+			return fmt.Errorf("maybe the binaries.externalRepoURLs %s cannot be connected, return code: %d", url, returnCode)
+		}
+	}
+	return nil
+}
+
+func fixRepoEndpointWhenUseExternalRepoURLs(repoURLs []string) string {
+	if len(repoURLs) == 0 {
+		return ""
+	}
+	for _, rawRepo := range repoURLs {
+		resultURL, _ := url.Parse(processOSRepo(rawRepo))
+		if resultURL != nil && resultURL.Host != "" {
+			return fmt.Sprintf("%s://%s", resultURL.Scheme, resultURL.Host)
+		}
+	}
+	return ""
+}

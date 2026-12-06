@@ -1,0 +1,29 @@
+---
+{{- if eq .ClusterOpsMode "reset" }}
+apiVersion: kubean.io/v1alpha1
+kind: ClusterOperation
+metadata:
+  name: {{.ClusterName}}-ops
+  labels:
+    clusterName: {{.ClusterName}}
+spec:
+  cluster: {{.ClusterName}}
+  {{- if .UseOriginalRepo }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else if .KuBeanJobImageRepo }}
+  image: {{ regexReplaceAll "https?://" .KuBeanJobImageRepo "" }}/ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- end }}
+  activeDeadlineSeconds: 3000
+  actionType: playbook
+  action: reset.yml
+  {{- if .AnsibleVerbose }}
+  extraArgs: -vvv
+  {{- end }}
+  preHook:
+    - actionType: playbook
+      action: ping.yml
+    - actionType: shell
+      action: echo 'Perform Reset Playbook'
+{{- end }}

@@ -1,0 +1,2 @@
+#!/bin/bash
+MISLABELED_ARM64_IMAGES=()

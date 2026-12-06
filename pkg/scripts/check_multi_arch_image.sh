@@ -1,0 +1,2 @@
+#!/bin/bash
+CHECK_MULTI_ARCH_IMAGES=()

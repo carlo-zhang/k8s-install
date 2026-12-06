@@ -1,0 +1,46 @@
+---
+{{- if eq .ClusterOpsMode "upgrade" }}
+apiVersion: kubean.io/v1alpha1
+kind: ClusterOperation
+metadata:
+  name: {{.ClusterName}}-ops
+  labels:
+    clusterName: {{.ClusterName}}
+spec:
+  cluster: {{.ClusterName}}
+  {{- if .UseOriginalRepo }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else if .KuBeanJobImageRepo }}
+  image: {{ regexReplaceAll "https?://" .KuBeanJobImageRepo "" }}/ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- else }}
+  image: ghcr.io/kubean-io/spray-job:{{ or .KuBeanVersion "v0.5.0"}}
+  {{- end }}
+  activeDeadlineSeconds: 21600
+  actionType: playbook
+  action: upgrade-cluster.yml
+  extraArgs:
+    {{- if .AnsibleVerbose }} -vvv {{ end }}
+    {{- if .SkipContainerRuntimeProvision }} --skip-tags docker-engine {{ end }}
+  preHook:
+    - actionType: playbook
+      action: ping.yml
+    {{- if .SkipContainerRuntimeProvision }}
+    - actionType: shell
+      action: "sed -i 's#role: container-engine/docker#{ role: container-engine/docker, tags: docker-engine }#' roles/container-engine/cri-dockerd/meta/main.yml"
+    - actionType: playbook
+      action: config-insecure-registry.yml
+    {{- end }}
+    - actionType: playbook
+      action: ensure-kube-resolv-conf.yml
+      actionSource: configmap
+      actionSourceRef:
+        name: k8spb1
+        namespace: kubean-system
+    - actionType: playbook
+      action: rh8-compat.yml
+    - actionType: playbook
+      action: strip-kylin-version.yml
+  postHook:
+    - actionType: playbook
+      action: cluster-info.yml
+{{- end }}
