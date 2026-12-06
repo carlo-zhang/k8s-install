@@ -11,10 +11,10 @@ on:
         description: Use DaoCloud download and registry acceleration
         type: boolean
         default: true
-      publish_release:
-        description: Attach split files to a GitHub Release (tag builds only)
-        type: boolean
-        default: false
+      release_tag:
+        description: GitHub Release tag receiving the split offline package
+        required: true
+        default: v0.1
 
 permissions:
   contents: write
@@ -43,13 +43,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
-    runs-on: [self-hosted, linux, x64, k8s-install-builder]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
+      - name: Reclaim runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo apt-get clean
+          df -h /
+      - name: Install bundle tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          command -v helm
+          command -v skopeo
       - name: Build installer
         run: |
           mkdir -p dist
@@ -72,24 +83,33 @@ jobs:
             --use-daocloud="$use_daocloud" \
             --installer-binary=dist/k8s-install
           mkdir -p dist/offline/${{ matrix.name }}
-          mv "$OUTPUT_DIR"/*.tar "$OUTPUT_DIR"/*.sha256 dist/offline/${{ matrix.name }}/
+          source_tar=$(find "$OUTPUT_DIR" -maxdepth 1 -type f -name '*.tar' -print -quit)
+          test -n "$source_tar"
+          if [ "${{ matrix.name }}" = "kylin-v10sp3-amd64" ]; then
+            package_name="kylinsp3-carlo-kube${{ matrix.kubernetes }}"
+          else
+            package_name="${{ matrix.name }}-kube${{ matrix.kubernetes }}"
+          fi
+          target_tar="dist/offline/${{ matrix.name }}/${package_name}.tar"
+          mv "$source_tar" "$target_tar"
+          output_dir="dist/offline/${{ matrix.name }}"
+          (cd "$output_dir" && sha256sum -- "${package_name}.tar" > "${package_name}.tar.sha256")
           split -b 1900m -d -a 3 \
-            dist/offline/${{ matrix.name }}/*.tar \
-            dist/offline/${{ matrix.name }}/${{ matrix.name }}.tar.part-
-          rm dist/offline/${{ matrix.name }}/*.tar
-          (cd dist/offline/${{ matrix.name }} && sha256sum * > PARTS-SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.name }}
-          path: dist/offline/${{ matrix.name }}/
-          compression-level: 0
-          retention-days: 14
-      - name: Publish release assets
-        if: startsWith(github.ref, 'refs/tags/') && inputs.publish_release == true
+            "$target_tar" \
+            "${target_tar}.part-"
+          rm "$target_tar"
+          (cd "$output_dir" && sha256sum -- *.part-* > PARTS-SHA256SUMS)
+          printf '%s\n' '#!/usr/bin/env bash' 'set -Eeuo pipefail' \
+            "cat ${package_name}.tar.part-* > ${package_name}.tar" \
+            "sha256sum -c ${package_name}.tar.sha256" \
+            > "$output_dir/merge-${package_name}.sh"
+          chmod +x "$output_dir/merge-${package_name}.sh"
+          df -h /
+      - name: Publish offline package to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
-            gh release create "${GITHUB_REF_NAME}" --generate-notes || \
-            gh release view "${GITHUB_REF_NAME}" >/dev/null
-          gh release upload "${GITHUB_REF_NAME}" dist/offline/${{ matrix.name }}/* --clobber
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" --target main --generate-notes
+          gh release upload "$RELEASE_TAG" dist/offline/${{ matrix.name }}/* --clobber

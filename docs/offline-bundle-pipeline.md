@@ -17,23 +17,25 @@
 支持矩阵包含指定 Kubernetes 版本。校验通过不等于目标系统上的安装验收，发布前仍应
 在对应 OS 虚拟机执行一次端到端安装。
 
-## 自托管 Runner
+## GitHub Actions 构建
 
-完整包包含数 GB 的镜像和二进制，使用标签为
-`self-hosted, linux, x64, k8s-install-builder` 的 Runner。建议至少：
+完整包包含数 GB 的镜像和二进制。仓库使用 GitHub Hosted Runner 构建，流水线会清理
+运行器中与构建无关的预装工具以释放临时磁盘。构建环境需要：
 
-- 8 vCPU、16 GiB 内存
-- 100 GiB 可用磁盘
 - 安装 Go、curl、jq、tar、sha256sum、Helm、Skopeo（或 Docker）
 - 可访问 GitHub Release、GHCR 和容器镜像仓库
 
-在 Actions 中手工运行 `build complete offline bundles`，选择一个 profile 或 `all`。
-产物会按 1900 MiB 切分。下载后执行：
+在 Actions 中手工运行 `build complete offline bundles`，选择 profile，填写接收离线包的
+Release tag。建议每次只构建一个 profile，避免同时占用过多网络和 Release 存储。
+
+Kylin V10 SP3 + Kubernetes 1.34.7 的输出名称为
+`kylinsp3-carlo-kube1.34.7.tar`。由于完整包较大，Release 中按 1900 MiB 切分。
+下载该 profile 的全部文件后执行包内的合并脚本，例如：
 
 ```bash
 sha256sum -c PARTS-SHA256SUMS
-cat *.tar.part-* > offline-bundle.tar
-tar -xf offline-bundle.tar
+./merge-kylinsp3-carlo-kube1.34.7.sh
+tar -xf kylinsp3-carlo-kube1.34.7.tar
 ```
 
 ISO 不进入 GitHub 产物。现场使用与 profile 一致的系统 ISO，通过包内官方

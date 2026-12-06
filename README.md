@@ -223,11 +223,12 @@ kubectl get pods -A
 ## GitHub Actions
 
 - `verify`：编译、测试、E2E 冒烟测试并校验全部 profile。
-- `build complete offline bundles`：选择 profile 构建完整离线资源包。
+- `build complete offline bundles`：使用 GitHub Hosted Runner 选择 profile 构建完整离线
+  资源包，并将分片文件上传至指定 GitHub Release。
 
-完整离线包通常包含数 GB 数据。GitHub Hosted Runner 的标准 Linux 运行器只有有限的
-临时磁盘与 Actions 存储额度，大型构建建议使用 GitHub Larger Runner 或大磁盘
-self-hosted runner。
+Kylin V10 SP3 + Kubernetes v1.34.7 的发布包名为
+`kylinsp3-carlo-kube1.34.7.tar`。Release 中会以分片形式提供，同时附带分片校验文件、
+完整 tar 校验文件和一键合并脚本。
 
 ## 获取帮助
 
