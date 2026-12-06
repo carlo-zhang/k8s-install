@@ -164,7 +164,9 @@ helm package "$SOURCE_DIR/charts/kubean" --destination "$WORK_DIR/chart"
 rm -rf "$SOURCE_DIR"
 
 save_image() {
-  local original=$1 file=$2 source=$original
+  local original=$1
+  local file=$2
+  local source=$original
   $USE_DAOCLOUD && source="m.daocloud.io/$original"
   echo "[IMAGE] $original"
   if command -v skopeo >/dev/null 2>&1; then
