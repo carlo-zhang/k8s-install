@@ -70,6 +70,7 @@ jobs:
       - name: Build complete offline bundle
         env:
           OUTPUT_DIR: ${{ runner.temp }}/k8s-install-output
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           use_daocloud=true
           if [ "${{ github.event_name }}" = workflow_dispatch ]; then
