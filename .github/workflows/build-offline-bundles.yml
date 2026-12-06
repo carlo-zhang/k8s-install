@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Profile name, all, or release:v0.0.2
+        description: Profile name, all, or release:v0.1.2
         required: true
         default: ubuntu-2404-amd64
       use_daocloud:
