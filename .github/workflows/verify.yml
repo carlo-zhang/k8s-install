@@ -41,6 +41,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate official Kubean assets and support matrix
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           hack/build-airgap-bundle.sh \
             --kubean-version=v${{ matrix.kubean }} \

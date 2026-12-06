@@ -75,7 +75,11 @@ BOOTSTRAP_DIR="$WORK_DIR/bootstrap-images"
 mkdir -p "$OUTPUT_DIR"
 META=$(mktemp)
 trap 'rm -f "$META"' EXIT
-curl -fsSL --retry 5 "$RELEASE_API" -o "$META"
+CURL_API_ARGS=(-fsSL --retry 5 -H "Accept: application/vnd.github+json")
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  CURL_API_ARGS+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+fi
+curl "${CURL_API_ARGS[@]}" "$RELEASE_API" -o "$META"
 
 jq -e --arg tag "$TAG" '.tag_name == $tag' "$META" >/dev/null || die "Kubean release not found: $TAG"
 jq -r '.body' "$META" | grep -Fq "'${K8S_VERSION}'" || \
