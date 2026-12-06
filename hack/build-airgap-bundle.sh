@@ -24,7 +24,7 @@ jq -r .body "$META" | grep -Fq "'$K8S_VERSION'" || die "$TAG does not support Ku
 ASSETS=("files-$ARCH-$TAG.tar.gz" "files-$ARCH.list" "images-$ARCH.list" "os-pkgs-$OS_ID-$TAG.tar.gz" import_iso.sh localartifactset.cr.yaml sha256sum.txt)
 for n in "${ASSETS[@]}"; do jq -e --arg n "$n" '.assets[]|select(.name==$n)' "$META" >/dev/null || die "missing asset: $n"; done
 echo "[PLAN] Kubean=$TAG Kubernetes=$K8S_TAG OS=$OS_ID ARCH=$ARCH"; printf '  %s\n' "${ASSETS[@]}"; $PLAN_ONLY && exit 0
-need helm; need skopeo
+need helm; need skopeo; need docker
 [ -s "$INSTALLER_BINARY" ] || die "installer binary not found: $INSTALLER_BINARY"
 mkdir -p "$DL" "$ROOT"/{kind,kubean,kubespray-binary,kubespray-image,metadata,oci,os-pkgs,registry,tools,docs}
 asset_url() { local u; u=$(jq -r --arg n "$1" '.assets[]|select(.name==$n)|.browser_download_url' "$META"); $USE_DAOCLOUD && echo "https://files.m.daocloud.io/${u#https://}" || echo "$u"; }
@@ -57,7 +57,31 @@ copy_image() {
   skopeo copy --retry-times 8 --override-os linux --override-arch "$ARCH" \
     "docker://$image" "$destination"
 }
-archive() { echo "[BOOTSTRAP] $1"; copy_image "$1" "docker-archive:$2:$1"; }
+build_minio_archive() {
+  local image=$1 output=$2 component tag binary asset repo context base
+  component=${image#quay.io/minio/}; component=${component%%:*}; tag=${image##*:}
+  case "$component" in minio) repo=minio/minio; binary=minio;; mc) repo=minio/mc; binary=mc;; *) return 1;; esac
+  asset="$binary.linux-$ARCH.$tag"; context=$(mktemp -d)
+  echo "[BUILD] $image from the official GitHub release binary"
+  download "$(mirror_url "https://github.com/$repo/releases/download/$tag/$asset")" "$context/$binary"
+  download "$(mirror_url "https://github.com/$repo/releases/download/$tag/$asset.sha256sum")" "$context/$asset.sha256sum"
+  (cd "$context" && sed "s#$asset#$binary#" "$asset.sha256sum" | sha256sum -c -)
+  chmod 0755 "$context/$binary"
+  base=alpine:3.16; $USE_DAOCLOUD && base=m.daocloud.io/docker.io/library/alpine:3.16
+  cat > "$context/Dockerfile" <<EOF
+FROM $base
+RUN apk add --no-cache ca-certificates
+COPY $binary /usr/bin/$binary
+ENTRYPOINT ["/usr/bin/$binary"]
+EOF
+  docker build --platform "linux/$ARCH" -t "$image" "$context"
+  docker save -o "$output" "$image"
+  rm -rf "$context"
+}
+archive() {
+  echo "[BOOTSTRAP] $1"
+  case "$1" in quay.io/minio/minio:*|quay.io/minio/mc:*) build_minio_archive "$1" "$2";; *) copy_image "$1" "docker-archive:$2:$1";; esac
+}
 oci() { echo "[TARGET] $1"; copy_image "$1" "oci:$ROOT/oci:$1"; }
 archive docker.io/kindest/node:v1.32.2 "$ROOT/kind/kind-node-v1.32.2.tar"
 BOOT=("ghcr.io/kubean-io/kubean-admission:$TAG" "ghcr.io/kubean-io/kubean-operator:$TAG" "ghcr.io/kubean-io/spray-job:$TAG" 'quay.io/minio/mc:RELEASE.2022-07-29T19-17-16Z' 'quay.io/minio/minio:RELEASE.2022-07-29T19-40-48Z' 'docker.io/library/registry:2.8.1' 'ghcr.io/helm/chartmuseum:v0.16.6')
