@@ -140,6 +140,16 @@ for name in "${ASSETS[@]}"; do
   curl -fL --retry 8 --retry-all-errors -C - "$url" -o "$DOWNLOAD_DIR/$name"
 done
 
+REQUIRED_SYSTEM_IMAGES=(
+  "registry.k8s.io/metrics-server/metrics-server:v0.8.1"
+  "docker.io/rancher/local-path-provisioner:v0.0.32"
+  "registry.k8s.io/cpa/cluster-proportional-autoscaler:v1.8.8"
+)
+for image in "${REQUIRED_SYSTEM_IMAGES[@]}"; do
+  grep -Fxq "$image" "$DOWNLOAD_DIR/images-${ARCH}.list" || \
+    die "Kubean image list is missing required system image: $image"
+done
+
 for name in "${ASSETS[@]}"; do
   awk -v asset="$name" '$2 == asset || $2 == "*" asset { print }' \
     "$DOWNLOAD_DIR/sha256sum.txt"

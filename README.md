@@ -104,6 +104,7 @@ ntpServer:
 kubeanConfig: |-
   ntp_enabled: true
   ntp_manage_config: true
+  metrics_server_enabled: true
   kube_cert_validity_period: 876000h
   kube_ca_cert_validity_period: 876000h
   calico_version: v3.30.7
@@ -164,6 +165,14 @@ kubectl get pods -A
 ```
 
 所有节点应为 `Ready`，核心系统 Pod 应正常运行。
+
+验证 Metrics API：
+
+```bash
+kubectl get deployment -n kube-system metrics-server
+kubectl top nodes
+kubectl top pods -A
+```
 
 ## 重置集群
 

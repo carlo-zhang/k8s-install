@@ -19,6 +19,7 @@ fi
 "$BINARY" generate-config --master=1 --worker=1 --output="$TMP_CONFIG"
 grep -q 'kubeanVersion: v0.34.2' "$TMP_CONFIG"
 grep -q 'k8sVersion: v1.34.7' "$TMP_CONFIG"
+grep -q 'metrics_server_enabled: true' "$TMP_CONFIG"
 grep -q 'kube_ca_cert_validity_period: 876000h' "$TMP_CONFIG"
 grep -q 'calico_version: v3.30.7' "$TMP_CONFIG"
 

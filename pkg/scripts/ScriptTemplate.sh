@@ -186,6 +186,45 @@ function save_kubeconfig_context() {
   fi
 }
 
+function configure_kubectl_completion() {
+  if ! command -v kubectl >/dev/null 2>&1; then
+    log_warn "kubectl is unavailable; skip shell completion setup"
+    return 0
+  fi
+
+  local completion_installed=false
+  if mkdir -p /etc/bash_completion.d 2>/dev/null && \
+     kubectl completion bash > /etc/bash_completion.d/kubectl.tmp 2>/dev/null; then
+    mv /etc/bash_completion.d/kubectl.tmp /etc/bash_completion.d/kubectl
+    chmod 0644 /etc/bash_completion.d/kubectl
+    completion_installed=true
+    echo "[Info] Installed kubectl Bash completion: /etc/bash_completion.d/kubectl"
+  else
+    rm -f /etc/bash_completion.d/kubectl.tmp 2>/dev/null || true
+    log_warn "Unable to install system-wide kubectl Bash completion"
+  fi
+
+  local zsh_completion_dir=""
+  for candidate in /usr/local/share/zsh/site-functions /usr/share/zsh/site-functions; do
+    if [ -d "$candidate" ] && [ -w "$candidate" ]; then
+      zsh_completion_dir=$candidate
+      break
+    fi
+  done
+  if [ -n "$zsh_completion_dir" ] && \
+     kubectl completion zsh > "$zsh_completion_dir/_kubectl.tmp" 2>/dev/null; then
+    mv "$zsh_completion_dir/_kubectl.tmp" "$zsh_completion_dir/_kubectl"
+    chmod 0644 "$zsh_completion_dir/_kubectl"
+    completion_installed=true
+    echo "[Info] Installed kubectl Zsh completion: $zsh_completion_dir/_kubectl"
+  fi
+
+  if [ "$completion_installed" != true ]; then
+    log_warn "kubectl completion was not installed; run 'source <(kubectl completion bash)' in the current shell"
+  fi
+  return 0
+}
+
 function print_addon_error_msg() {
   if [ "$push_addon_charts_error" == "true" ]; then
     log_warn "[!] upload addon charts data unsuccessfully"
@@ -305,6 +344,7 @@ if [[ " ${stepsToRun[*]} " =~ " 6 " ]];then
   kubean::switchToK8sContext "$ClusterName" "$CONTEXT_FOLDER"
   kubean::check_cluster_status
   kubectl get nodes -o wide
+  configure_kubectl_completion
   echo "✅ Kubernetes cluster validation passed. K8s-only installation is complete."
 fi
 

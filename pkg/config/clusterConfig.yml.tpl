@@ -94,6 +94,7 @@ spec:
   kubeanConfig: |-
     ntp_enabled: true
     ntp_manage_config: true
+    metrics_server_enabled: true
     kube_cert_validity_period: 876000h
     kube_ca_cert_validity_period: 876000h
     calico_version: v3.30.7

@@ -292,6 +292,7 @@ function kubean::migrate() {
 
 function kubean::check_cluster_status(){
   local node_not_ready_count=0
+  local unhealthy_system_pods=""
 
   kubectl cluster-info
   if [[ $? -ne 0 ]]; then
@@ -310,6 +311,22 @@ function kubean::check_cluster_status(){
   done
   if [ "$node_not_ready_count" -ne "0" ]; then
     log_erro "Global cluster has non-ready nodes."
+  fi
+
+  # Wait for system Deployments and fail explicitly on image/container errors.
+  # This prevents a cluster with missing offline images from being reported as
+  # successfully installed merely because all Nodes are Ready.
+  kubectl wait --for=condition=Available deployment --all -A --timeout=300s || true
+  for try in {1..30}; do
+    unhealthy_system_pods=$(kubectl get pods -A --no-headers 2>/dev/null | \
+      awk '$4 ~ /^(ImagePullBackOff|ErrImagePull|CrashLoopBackOff|CreateContainerConfigError|CreateContainerError|Error)$/ {print}')
+    [ -z "$unhealthy_system_pods" ] && break
+    echo "$unhealthy_system_pods" | while read -r line; do log_warn "$line"; done
+    sleep 10
+  done
+  if [ -n "$unhealthy_system_pods" ]; then
+    echo "$unhealthy_system_pods"
+    log_erro "Global cluster has unhealthy system pods. Check the offline image bundle and registry."
   fi
   log_info "The overall status of the global cluster is ok."
 }
