@@ -108,7 +108,7 @@ jobs:
             "$target_tar" \
             "${target_tar}.part-"
           rm "$target_tar"
-          (cd "$output_dir" && sha256sum -- *.part-* > PARTS-SHA256SUMS)
+          (cd "$output_dir" && sha256sum -- *.part-* > "${package_name}.PARTS-SHA256SUMS")
           printf '%s\n' '#!/usr/bin/env bash' 'set -Eeuo pipefail' \
             "cat ${package_name}.tar.part-* > ${package_name}.tar" \
             "sha256sum -c ${package_name}.tar.sha256" \
