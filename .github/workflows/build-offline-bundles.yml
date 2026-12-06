@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: Profile name from profiles/bundles.json, or all
+        description: Profile name, all, or release:v0.0.2
         required: true
         default: ubuntu-2404-amd64
       use_daocloud:
@@ -32,6 +32,10 @@ jobs:
         run: |
           if [ "$PROFILE" = all ]; then
             matrix=$(jq -c . profiles/bundles.json)
+          elif [[ "$PROFILE" == release:* ]]; then
+            release=${PROFILE#release:}
+            matrix=$(jq -c --arg release "$release" '{include: [.include[] | select(.release == $release)]}' profiles/bundles.json)
+            test "$(jq '.include | length' <<<"$matrix")" -gt 0
           else
             matrix=$(jq -c --arg name "$PROFILE" '{include: [.include[] | select(.name == $name)]}' profiles/bundles.json)
             test "$(jq '.include | length' <<<"$matrix")" -eq 1
