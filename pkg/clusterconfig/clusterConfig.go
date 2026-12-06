@@ -181,7 +181,7 @@ type ClusterConfig struct {
 		ImagesAndCharts ImageArtifact  `yaml:"imagesAndCharts"`
 		Binaries        BinaryResource `yaml:"binaries"`
 		KubeanConfig    string         `yaml:"kubeanConfig"`
-		KubeanVersion   string         `default:"v0.40.4" yaml:"kubeanVersion"`
+		KubeanVersion   string         `default:"v0.34.2" yaml:"kubeanVersion"`
 		K8SVersion      string         `default:"v1.34.7" yaml:"k8sVersion"`
 		RenewCerts      struct {
 			Mode             RenewCertsMode `default:"cyclical" yaml:"mode"`

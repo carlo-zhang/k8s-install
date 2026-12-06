@@ -15,8 +15,6 @@ on:
         description: Attach split files to a GitHub Release (tag builds only)
         type: boolean
         default: false
-  push:
-    tags: ['v*']
 
 permissions:
   contents: write
@@ -87,7 +85,7 @@ jobs:
           compression-level: 0
           retention-days: 14
       - name: Publish release assets
-        if: startsWith(github.ref, 'refs/tags/') && (inputs.publish_release == true || github.event_name == 'push')
+        if: startsWith(github.ref, 'refs/tags/') && inputs.publish_release == true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

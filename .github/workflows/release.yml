@@ -1,0 +1,60 @@
+name: release installer
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Linux binary
+        env:
+          VERSION: ${{ github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          printf '%s' "$VERSION" > pkg/version/version
+          CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" \
+            go build -trimpath -ldflags='-s -w' -o k8s-install ./main.go
+          package="k8s-install-${VERSION}-linux-${ARCH}"
+          mkdir "$package"
+          cp k8s-install README.md sample/clusterConfig.yaml "$package/"
+          tar -czf "${package}.tar.gz" "$package"
+          sha256sum "${package}.tar.gz" > "${package}.tar.gz.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k8s-install-${{ github.ref_name }}-linux-${{ matrix.arch }}
+          path: |
+            k8s-install-*.tar.gz
+            k8s-install-*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: k8s-install-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "k8s-install ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            release-assets/*

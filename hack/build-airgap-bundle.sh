@@ -5,8 +5,8 @@ set -Eeuo pipefail
 # intentionally supplied later at installation time and imported with the
 # official import_iso.sh helper.
 
-KUBEAN_VERSION=${KUBEAN_VERSION:-v0.40.4}
-K8S_VERSION=${K8S_VERSION:-v1.36.5}
+KUBEAN_VERSION=${KUBEAN_VERSION:-v0.34.2}
+K8S_VERSION=${K8S_VERSION:-v1.34.7}
 OS_ID=${OS_ID:-ubuntu2404}
 ARCH=${ARCH:-amd64}
 OUTPUT_DIR=${OUTPUT_DIR:-"$PWD/output"}
@@ -20,8 +20,8 @@ Usage:
   ./make-kubean-offline-bundle.sh [options]
 
 Options:
-  --kubean-version=v0.40.4
-  --k8s-version=v1.36.5
+  --kubean-version=v0.34.2
+  --k8s-version=v1.34.7
   --os=ubuntu2404
   --arch=amd64
   --output-dir=/data/offline-output
@@ -31,7 +31,7 @@ Options:
 
 Environment variables with the same names are also supported.
 The default output is:
-  kubean-v0.40.4-k8s-v1.36.5-ubuntu2404-amd64-airgap.tar
+  kubean-v0.34.2-k8s-v1.34.7-ubuntu2404-amd64-airgap.tar
 EOF
 }
 
