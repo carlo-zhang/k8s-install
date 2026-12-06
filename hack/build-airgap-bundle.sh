@@ -158,7 +158,9 @@ echo "[DOWNLOAD] Kubean source for Helm chart"
 curl -fL --retry 8 --retry-all-errors "$SOURCE_URL" -o "$WORK_DIR/kubean-source-${TAG}.tar.gz"
 SOURCE_DIR=$(mktemp -d)
 tar -xzf "$WORK_DIR/kubean-source-${TAG}.tar.gz" -C "$SOURCE_DIR" --strip-components=1
-helm package "$SOURCE_DIR/charts/kubean" --version "$KUBEAN_VERSION" --app-version "$TAG" --destination "$WORK_DIR/chart"
+sed -i -E "s/^version:.*/version: \"${KUBEAN_VERSION}\"/" "$SOURCE_DIR/charts/kubean/Chart.yaml"
+sed -i -E "s/^appVersion:.*/appVersion: \"${TAG}\"/" "$SOURCE_DIR/charts/kubean/Chart.yaml"
+helm package "$SOURCE_DIR/charts/kubean" --destination "$WORK_DIR/chart"
 rm -rf "$SOURCE_DIR"
 
 save_image() {
