@@ -65,7 +65,7 @@ build_minio_archive() {
   echo "[BUILD] $image from the official GitHub release binary"
   download "$(mirror_url "https://github.com/$repo/releases/download/$tag/$asset")" "$context/$binary"
   download "$(mirror_url "https://github.com/$repo/releases/download/$tag/$asset.sha256sum")" "$context/$asset.sha256sum"
-  (cd "$context" && sed "s#$asset#$binary#" "$asset.sha256sum" | sha256sum -c -)
+  (cd "$context" && echo "$(awk 'NR==1 {print $1}' "$asset.sha256sum")  $binary" | sha256sum -c -)
   chmod 0755 "$context/$binary"
   base=alpine:3.16; $USE_DAOCLOUD && base=m.daocloud.io/docker.io/library/alpine:3.16
   cat > "$context/Dockerfile" <<EOF
