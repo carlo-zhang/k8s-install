@@ -1,252 +1,110 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Build a Kubean-native air-gap resource bundle. The operating-system ISO is
-# intentionally supplied later at installation time and imported with the
-# official import_iso.sh helper.
+KUBEAN_VERSION=${KUBEAN_VERSION:-v0.34.2}; K8S_VERSION=${K8S_VERSION:-v1.34.7}
+OS_ID=${OS_ID:-ubuntu2404}; ARCH=${ARCH:-amd64}; OUTPUT_DIR=${OUTPUT_DIR:-"$PWD/output"}
+USE_DAOCLOUD=${USE_DAOCLOUD:-true}; INSTALLER_BINARY=${INSTALLER_BINARY:-}; PLAN_ONLY=false
+usage() { echo 'Usage: build-airgap-bundle.sh --kubean-version=v0.34.2 --k8s-version=v1.34.7 --os=ubuntu2404 --arch=amd64 --output-dir=DIR --installer-binary=FILE [--use-daocloud=true|false] [--plan-only]'; }
+for arg in "$@"; do case "$arg" in
+  --kubean-version=*) KUBEAN_VERSION=${arg#*=};; --k8s-version=*) K8S_VERSION=${arg#*=};;
+  --os=*) OS_ID=${arg#*=};; --arch=*) ARCH=${arg#*=};; --output-dir=*) OUTPUT_DIR=${arg#*=};;
+  --use-daocloud=*) USE_DAOCLOUD=${arg#*=};; --installer-binary=*) INSTALLER_BINARY=${arg#*=};;
+  --plan-only) PLAN_ONLY=true;; -h|--help) usage; exit 0;; *) echo "Unknown option: $arg" >&2; exit 2;; esac; done
+KUBEAN_VERSION=${KUBEAN_VERSION#v}; K8S_VERSION=${K8S_VERSION#v}; TAG=v$KUBEAN_VERSION; K8S_TAG=v$K8S_VERSION
+die() { echo "[ERROR] $*" >&2; exit 1; }; need() { command -v "$1" >/dev/null || die "missing command: $1"; }
+for c in curl jq tar sha256sum; do need "$c"; done
+case "$ARCH" in amd64|arm64);; *) die "unsupported arch: $ARCH";; esac
+case "$OS_ID" in ubuntu2004|ubuntu2204|ubuntu2404|kylin-v10sp3|rocky8|rocky9);; *) die "unsupported OS: $OS_ID";; esac
 
-KUBEAN_VERSION=${KUBEAN_VERSION:-v0.34.2}
-K8S_VERSION=${K8S_VERSION:-v1.34.7}
-OS_ID=${OS_ID:-ubuntu2404}
-ARCH=${ARCH:-amd64}
-OUTPUT_DIR=${OUTPUT_DIR:-"$PWD/output"}
-USE_DAOCLOUD=${USE_DAOCLOUD:-true}
-INSTALLER_BINARY=${INSTALLER_BINARY:-}
-PLAN_ONLY=false
+API="https://api.github.com/repos/kubean-io/kubean/releases/tags/$TAG"; NAME="kubean-$TAG-k8s-$K8S_TAG-$OS_ID-$ARCH-airgap"
+ROOT="$OUTPUT_DIR/$NAME"; DL="$ROOT/.downloads"; META=$(mktemp); SRC=$(mktemp -d); trap 'rm -f "$META"; rm -rf "$SRC"' EXIT
+mkdir -p "$OUTPUT_DIR"; args=(-fsSL --retry 5 -H 'Accept: application/vnd.github+json'); [ -z "${GITHUB_TOKEN:-}" ] || args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
+curl "${args[@]}" "$API" -o "$META"; jq -e --arg t "$TAG" '.tag_name==$t' "$META" >/dev/null || die "release not found: $TAG"
+jq -r .body "$META" | grep -Fq "'$K8S_VERSION'" || die "$TAG does not support Kubernetes $K8S_VERSION"
+ASSETS=("files-$ARCH-$TAG.tar.gz" "files-$ARCH.list" "images-$ARCH.list" "os-pkgs-$OS_ID-$TAG.tar.gz" import_iso.sh localartifactset.cr.yaml sha256sum.txt)
+for n in "${ASSETS[@]}"; do jq -e --arg n "$n" '.assets[]|select(.name==$n)' "$META" >/dev/null || die "missing asset: $n"; done
+echo "[PLAN] Kubean=$TAG Kubernetes=$K8S_TAG OS=$OS_ID ARCH=$ARCH"; printf '  %s\n' "${ASSETS[@]}"; $PLAN_ONLY && exit 0
+need helm; need skopeo
+[ -s "$INSTALLER_BINARY" ] || die "installer binary not found: $INSTALLER_BINARY"
+mkdir -p "$DL" "$ROOT"/{kind,kubean,kubespray-binary,kubespray-image,metadata,oci,os-pkgs,registry,tools,docs}
+asset_url() { local u; u=$(jq -r --arg n "$1" '.assets[]|select(.name==$n)|.browser_download_url' "$META"); $USE_DAOCLOUD && echo "https://files.m.daocloud.io/${u#https://}" || echo "$u"; }
+mirror_url() { $USE_DAOCLOUD && echo "https://files.m.daocloud.io/${1#https://}" || echo "$1"; }
+download() { [ -s "$2" ] && return; echo "[DOWNLOAD] $(basename "$2")"; curl -fL --retry 8 --retry-all-errors "$1" -o "$2"; }
+for n in "${ASSETS[@]}"; do download "$(asset_url "$n")" "$DL/$n"; done
+for n in "${ASSETS[@]}"; do awk -v a="$n" '$2==a || $2=="*"a {print}' "$DL/sha256sum.txt"; done > "$ROOT/OFFICIAL-ASSET-SHA256SUMS"
+while read -r sum file; do [ -z "${file:-}" ] || (cd "$DL" && echo "$sum  $file" | sha256sum -c -); done < "$ROOT/OFFICIAL-ASSET-SHA256SUMS"
 
-usage() {
-  cat <<'EOF'
-Usage:
-  ./make-kubean-offline-bundle.sh [options]
+install -m0755 "$INSTALLER_BINARY" "$ROOT/k8s-install"; cp "$DL/files-$ARCH-$TAG.tar.gz" "$ROOT/kubespray-binary/offline-files.tar.gz"
+cp "$DL/localartifactset.cr.yaml" "$ROOT/kubespray-binary/"; cp "$DL/os-pkgs-$OS_ID-$TAG.tar.gz" "$ROOT/os-pkgs/"; cp "$DL/images-$ARCH.list" "$ROOT/metadata/"
+cp "$DL/import_iso.sh" "$ROOT/os-pkgs/import_iso.sh"; chmod 0755 "$ROOT/os-pkgs/import_iso.sh"
+source_url=$(mirror_url "https://github.com/kubean-io/kubean/archive/refs/tags/$TAG.tar.gz"); download "$source_url" "$DL/source.tar.gz"
+tar -xzf "$DL/source.tar.gz" -C "$SRC" --strip-components=1; cp "$SRC/artifacts/import_files.sh" "$ROOT/kubespray-binary/"
+sed -i -E "s/^version:.*/version: \"$KUBEAN_VERSION\"/;s/^appVersion:.*/appVersion: \"$TAG\"/" "$SRC/charts/kubean/Chart.yaml"
+helm package "$SRC/charts/kubean" --destination "$ROOT/kubean"
 
-Options:
-  --kubean-version=v0.34.2
-  --k8s-version=v1.34.7
-  --os=ubuntu2404
-  --arch=amd64
-  --output-dir=/data/offline-output
-  --use-daocloud=true|false
-  --installer-binary=/path/to/k8s-install
-  --plan-only                 Only validate and print the asset plan
+FALLBACK=(quay.io/calico/node:v3.30.7 quay.io/calico/cni:v3.30.7 quay.io/calico/kube-controllers:v3.30.7 quay.io/calico/typha:v3.30.7)
+printf '%s\n' "${FALLBACK[@]}" >> "$ROOT/metadata/images-$ARCH.list"; awk 'NF&&!x[$0]++' "$ROOT/metadata/images-$ARCH.list" > "$ROOT/metadata/i"; mv "$ROOT/metadata/i" "$ROOT/metadata/images-$ARCH.list"
+REQUIRED=(registry.k8s.io/metrics-server/metrics-server:v0.8.1 docker.io/rancher/local-path-provisioner:v0.0.32 registry.k8s.io/cpa/cluster-proportional-autoscaler:v1.8.8)
+for i in "${REQUIRED[@]}"; do grep -Fxq "$i" "$ROOT/metadata/images-$ARCH.list" || die "missing image: $i"; done
+sed 's/^/- /' "$ROOT/metadata/images-$ARCH.list" > "$ROOT/kubespray-image/images.list"
+image_source() { $USE_DAOCLOUD && echo "m.daocloud.io/$1" || echo "$1"; }
+archive() { echo "[BOOTSTRAP] $1"; skopeo copy --retry-times 8 --override-os linux --override-arch "$ARCH" "docker://$(image_source "$1")" "docker-archive:$2:$1"; }
+oci() { echo "[TARGET] $1"; skopeo copy --retry-times 8 --override-os linux --override-arch "$ARCH" "docker://$(image_source "$1")" "oci:$ROOT/oci:$1"; }
+archive docker.io/kindest/node:v1.32.2 "$ROOT/kind/kind-node-v1.32.2.tar"
+BOOT=("ghcr.io/kubean-io/kubean-admission:$TAG" "ghcr.io/kubean-io/kubean-operator:$TAG" "ghcr.io/kubean-io/spray-job:$TAG" 'quay.io/minio/mc:RELEASE.2022-07-29T19-17-16Z' 'quay.io/minio/minio:RELEASE.2022-07-29T19-40-48Z' 'docker.io/library/registry:2.8.1' 'ghcr.io/helm/chartmuseum:v0.16.6')
+printf '%s\n' docker.io/kindest/node:v1.32.2 "${BOOT[@]}" > "$ROOT/metadata/bootstrap-images.list"
+for i in "${BOOT[@]}"; do f=$(echo "$i"|tr '/:' '__').tar; case "$i" in ghcr.io/kubean-io/*) d=kubean;; *) d=registry;; esac; archive "$i" "$ROOT/$d/$f"; done
+while read -r i; do [ -z "$i" ] || oci "$i"; done < "$ROOT/metadata/images-$ARCH.list"
 
-Environment variables with the same names are also supported.
-The default output is:
-  kubean-v0.34.2-k8s-v1.34.7-ubuntu2404-amd64-airgap.tar
+echo '[CHART] downloading bootstrap charts'
+helm pull minio --repo https://charts.min.io/ --version 4.0.8 --destination "$ROOT/registry"
+helm pull docker-registry --repo https://twuni.github.io/docker-registry.helm --version 2.2.2 --destination "$ROOT/registry"
+helm pull chartmuseum --repo https://chartmuseum.github.io/charts --version 3.10.5 --destination "$ROOT/registry"
+download "$(mirror_url "https://github.com/kubernetes-sigs/kind/releases/download/v0.27.0/kind-linux-$ARCH")" "$ROOT/tools/kind"
+download "$(mirror_url "https://dl.k8s.io/release/$K8S_TAG/bin/linux/$ARCH/kubectl")" "$ROOT/tools/kubectl"
+download "$(mirror_url "https://github.com/mikefarah/yq/releases/download/v4.45.4/yq_linux_$ARCH")" "$ROOT/tools/yq"
+download "$(mirror_url "https://github.com/lework/skopeo-binary/releases/download/v1.18.0/skopeo-linux-$ARCH")" "$ROOT/tools/skopeo"
+download "$(mirror_url "https://get.helm.sh/helm-v3.17.3-linux-$ARCH.tar.gz")" "$DL/helm.tar.gz"; tar -xzf "$DL/helm.tar.gz" -C "$SRC"; cp "$SRC/linux-$ARCH/helm" "$ROOT/kind/helm"
+chmod 0755 "$ROOT/tools/"* "$ROOT/kind/helm"
+
+cp sample/clusterConfig.yaml "$ROOT/clusterConfig.yaml"
+sed -i -E "s#fullPackagePath: .*#fullPackagePath: /root/$NAME#;s#isoPath: .*#isoPath: /root/system.iso#;s#osPackagePath: .*#osPackagePath: /root/$NAME/os-pkgs/os-pkgs-$OS_ID-$TAG.tar.gz#;s#kubeanVersion: .*#kubeanVersion: $TAG#;s#k8sVersion: .*#k8sVersion: $K8S_TAG#" "$ROOT/clusterConfig.yaml"
+cat > "$ROOT/.meta" <<EOF
+arch: $ARCH
+mode: k8s-only
+iso: supplied-by-user
+kubeanVersion: $TAG
+kubernetesVersion: $K8S_TAG
+os: $OS_ID
 EOF
-}
-
-for arg in "$@"; do
-  case "$arg" in
-    --kubean-version=*) KUBEAN_VERSION=${arg#*=} ;;
-    --k8s-version=*) K8S_VERSION=${arg#*=} ;;
-    --os=*) OS_ID=${arg#*=} ;;
-    --arch=*) ARCH=${arg#*=} ;;
-    --output-dir=*) OUTPUT_DIR=${arg#*=} ;;
-    --use-daocloud=*) USE_DAOCLOUD=${arg#*=} ;;
-    --installer-binary=*) INSTALLER_BINARY=${arg#*=} ;;
-    --plan-only) PLAN_ONLY=true ;;
-    -h|--help) usage; exit 0 ;;
-    *) echo "Unknown option: $arg" >&2; usage >&2; exit 2 ;;
-  esac
-done
-
-KUBEAN_VERSION=${KUBEAN_VERSION#v}
-K8S_VERSION=${K8S_VERSION#v}
-
-die() { echo "[ERROR] $*" >&2; exit 1; }
-need() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
-
-for cmd in curl jq tar sha256sum; do need "$cmd"; done
-case "$ARCH" in amd64|arm64) ;; *) die "supported arch: amd64 or arm64" ;; esac
-case "$OS_ID" in
-  ubuntu2004|ubuntu2204|ubuntu2404|kylin-v10sp3|rocky8|rocky9) ;;
-  *) die "supported OS IDs: ubuntu2004, ubuntu2204, ubuntu2404, kylin-v10sp3, rocky8, rocky9" ;;
-esac
-case "$USE_DAOCLOUD" in true|false) ;; *) die "--use-daocloud must be true or false" ;; esac
-
-TAG="v${KUBEAN_VERSION}"
-K8S_TAG="v${K8S_VERSION}"
-RELEASE_API="https://api.github.com/repos/kubean-io/kubean/releases/tags/${TAG}"
-BUNDLE_NAME="kubean-${TAG}-k8s-${K8S_TAG}-${OS_ID}-${ARCH}-airgap"
-WORK_DIR="$OUTPUT_DIR/$BUNDLE_NAME"
-DOWNLOAD_DIR="$WORK_DIR/kubean-release"
-BOOTSTRAP_DIR="$WORK_DIR/bootstrap-images"
-
-mkdir -p "$OUTPUT_DIR"
-META=$(mktemp)
-trap 'rm -f "$META"' EXIT
-CURL_API_ARGS=(-fsSL --retry 5 -H "Accept: application/vnd.github+json")
-if [ -n "${GITHUB_TOKEN:-}" ]; then
-  CURL_API_ARGS+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-fi
-curl "${CURL_API_ARGS[@]}" "$RELEASE_API" -o "$META"
-
-jq -e --arg tag "$TAG" '.tag_name == $tag' "$META" >/dev/null || die "Kubean release not found: $TAG"
-jq -r '.body' "$META" | grep -Fq "'${K8S_VERSION}'" || \
-  die "Kubean $TAG support matrix does not list Kubernetes $K8S_VERSION"
-
-ASSETS=(
-  "files-${ARCH}-${TAG}.tar.gz"
-  "files-${ARCH}.list"
-  "images-${ARCH}-${TAG}.tar.gz"
-  "images-${ARCH}.list"
-  "os-pkgs-${OS_ID}-${TAG}.tar.gz"
-  "import_iso.sh"
-  "localartifactset.cr.yaml"
-  "other_os_pkgs.sh"
-  "sha256sum.txt"
-)
-
-for name in "${ASSETS[@]}"; do
-  jq -e --arg name "$name" '.assets[] | select(.name == $name)' "$META" >/dev/null || \
-    die "release $TAG does not contain required asset: $name"
-done
-
-echo "[PLAN] Kubean=$TAG Kubernetes=$K8S_TAG OS=$OS_ID ARCH=$ARCH"
-jq -r --argjson names "$(printf '%s\n' "${ASSETS[@]}" | jq -R . | jq -s .)" \
-  '.assets[] | select(.name as $n | $names | index($n)) | "  \(.name)\t\(.size) bytes"' "$META"
-
-if $PLAN_ONLY; then
-  echo "[OK] release, OS package and Kubernetes support matrix validated"
-  exit 0
-fi
-
-need helm
-if ! command -v skopeo >/dev/null 2>&1 && ! command -v docker >/dev/null 2>&1; then
-  die "skopeo or docker is required to save the three Kubean bootstrap images"
-fi
-
-mkdir -p "$DOWNLOAD_DIR" "$BOOTSTRAP_DIR" "$WORK_DIR/chart" "$WORK_DIR/docs"
-
-if [ -n "$INSTALLER_BINARY" ]; then
-  [ -f "$INSTALLER_BINARY" ] || die "installer binary not found: $INSTALLER_BINARY"
-  install -m 0755 "$INSTALLER_BINARY" "$WORK_DIR/k8s-install"
-fi
-
-asset_url() {
-  local name=$1 url
-  url=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .browser_download_url' "$META")
-  [ -n "$url" ] && [ "$url" != null ] || die "missing download URL for $name"
-  if $USE_DAOCLOUD; then
-    printf 'https://files.m.daocloud.io/%s\n' "${url#https://}"
-  else
-    printf '%s\n' "$url"
-  fi
-}
-
-for name in "${ASSETS[@]}"; do
-  url=$(asset_url "$name")
-  echo "[DOWNLOAD] $name"
-  curl -fL --retry 8 --retry-all-errors -C - "$url" -o "$DOWNLOAD_DIR/$name"
-done
-
-REQUIRED_SYSTEM_IMAGES=(
-  "registry.k8s.io/metrics-server/metrics-server:v0.8.1"
-  "docker.io/rancher/local-path-provisioner:v0.0.32"
-  "registry.k8s.io/cpa/cluster-proportional-autoscaler:v1.8.8"
-)
-for image in "${REQUIRED_SYSTEM_IMAGES[@]}"; do
-  grep -Fxq "$image" "$DOWNLOAD_DIR/images-${ARCH}.list" || \
-    die "Kubean image list is missing required system image: $image"
-done
-
-for name in "${ASSETS[@]}"; do
-  awk -v asset="$name" '$2 == asset || $2 == "*" asset { print }' \
-    "$DOWNLOAD_DIR/sha256sum.txt"
-done > "$WORK_DIR/OFFICIAL-ASSET-SHA256SUMS"
-[ -s "$WORK_DIR/OFFICIAL-ASSET-SHA256SUMS" ] || die "official checksum file contains none of the selected assets"
-(
-  cd "$DOWNLOAD_DIR"
-  while read -r sum name; do
-    [ -z "${name:-}" ] || echo "$sum  $name" | sha256sum -c -
-  done < "$WORK_DIR/OFFICIAL-ASSET-SHA256SUMS"
-)
-
-SOURCE_URL="https://github.com/kubean-io/kubean/archive/refs/tags/${TAG}.tar.gz"
-$USE_DAOCLOUD && SOURCE_URL="https://files.m.daocloud.io/${SOURCE_URL#https://}"
-echo "[DOWNLOAD] Kubean source for Helm chart"
-curl -fL --retry 8 --retry-all-errors "$SOURCE_URL" -o "$WORK_DIR/kubean-source-${TAG}.tar.gz"
-SOURCE_DIR=$(mktemp -d)
-tar -xzf "$WORK_DIR/kubean-source-${TAG}.tar.gz" -C "$SOURCE_DIR" --strip-components=1
-sed -i -E "s/^version:.*/version: \"${KUBEAN_VERSION}\"/" "$SOURCE_DIR/charts/kubean/Chart.yaml"
-sed -i -E "s/^appVersion:.*/appVersion: \"${TAG}\"/" "$SOURCE_DIR/charts/kubean/Chart.yaml"
-helm package "$SOURCE_DIR/charts/kubean" --destination "$WORK_DIR/chart"
-rm -rf "$SOURCE_DIR"
-
-save_image() {
-  local original=$1
-  local file=$2
-  local source=$original
-  $USE_DAOCLOUD && source="m.daocloud.io/$original"
-  echo "[IMAGE] $original"
-  if command -v skopeo >/dev/null 2>&1; then
-    skopeo copy --retry-times 8 --override-os linux --override-arch "$ARCH" \
-      "docker://$source" "docker-archive:$file:$original"
-  else
-    docker pull --platform "linux/$ARCH" "$source"
-    docker tag "$source" "$original"
-    docker save -o "$file" "$original"
-  fi
-}
-
-save_image "ghcr.io/kubean-io/kubean-operator:${TAG}" "$BOOTSTRAP_DIR/kubean-operator-${TAG}-${ARCH}.tar"
-save_image "ghcr.io/kubean-io/kubean-admission:${TAG}" "$BOOTSTRAP_DIR/kubean-admission-${TAG}-${ARCH}.tar"
-save_image "ghcr.io/kubean-io/spray-job:${TAG}" "$BOOTSTRAP_DIR/spray-job-${TAG}-${ARCH}.tar"
-
-cat > "$WORK_DIR/VERSIONS.env" <<EOF
-KUBEAN_VERSION=$TAG
-K8S_VERSION=$K8S_TAG
-OS_ID=$OS_ID
-ARCH=$ARCH
-ISO_INCLUDED=false
+cat > "$ROOT/install.sh" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); CONFIG=${CONFIG:-$ROOT/clusterConfig.yaml}; ISO=; CHECK=false; ARGS=()
+for a in "$@"; do case "$a" in --iso=*) ISO=${a#*=};; --check-only) CHECK=true;; -j*|--steps=*) ARGS+=("$a");; *) echo "未知参数: $a" >&2; exit 2;; esac; done
+[ "$(id -u)" -eq 0 ] || { echo '请使用 root 执行' >&2; exit 1; }; [ -s "$ISO" ] || { echo '请指定 --iso=/绝对路径/系统.iso' >&2; exit 1; }
+command -v docker >/dev/null || command -v podman >/dev/null || { echo '需要 Docker 或 Podman' >&2; exit 1; }
+for f in k8s-install tools/kind tools/kubectl tools/yq tools/skopeo kind/helm oci/index.json; do [ -s "$ROOT/$f" ] || { echo "缺少 $f" >&2; exit 1; }; done
+install -d /opt/k8s-install/bin; for f in k8s-install tools/kind tools/kubectl tools/yq tools/skopeo kind/helm; do install -m0755 "$ROOT/$f" "/opt/k8s-install/bin/$(basename "$f")"; done; export PATH=/opt/k8s-install/bin:$PATH
+OSPKG=$(find "$ROOT/os-pkgs" -maxdepth 1 -name 'os-pkgs-*.tar.gz' -print -quit); [ -s "$OSPKG" ] || { echo '缺少 OS 软件包' >&2; exit 1; }
+yq -i ".spec.fullPackagePath=\"$ROOT\" | .spec.osRepos.isoPath=\"$ISO\" | .spec.osRepos.osPackagePath=\"$OSPKG\"" "$CONFIG"
+sha256sum -c "$ROOT/SHA256SUMS"; $CHECK && { echo '离线资源与配置检查通过'; exit 0; }
+exec k8s-install cluster-create -c "$CONFIG" --use-original-repo=false "${ARGS[@]}"
 EOF
+chmod 0755 "$ROOT/install.sh"
+cat > "$ROOT/README.md" <<EOF
+# k8s-install 完整离线包
 
-cat > "$WORK_DIR/cluster-variables-example.yaml" <<EOF
-# Pass these values to Kubean/Kubespray when creating the Cluster resources.
-kube_version: $K8S_TAG
-kube_network_plugin: calico
-ntp_enabled: true
-ntp_manage_config: true
-ntp_servers:
-  - "10.0.0.10 iburst"
-kube_cert_validity_period: 876000h
-kube_ca_cert_validity_period: 876000h
+- OS: $OS_ID/$ARCH；Kubernetes: $K8S_TAG；Kubean: $TAG
+- 包含 Kind、MinIO、Registry、ChartMuseum、metrics-server、local-path-provisioner、DNS autoscaler和目标集群镜像。
+- Calico 同时提供 v3.31.5 与兼容旧 CPU 的 v3.30.7，可在 clusterConfig.yaml 中选择。
+
+修改 clusterConfig.yaml 的节点、密码、NTP 后执行：
+
+    sudo ./install.sh --iso=/root/系统镜像.iso --check-only
+    sudo ./install.sh --iso=/root/系统镜像.iso
 EOF
-
-cat > "$WORK_DIR/docs/README.md" <<EOF
-# $BUNDLE_NAME
-
-This is a Kubean-native resource bundle for $OS_ID/$ARCH and Kubernetes $K8S_TAG.
-
-## Contents
-
-- Official Kubean $TAG files and image archives
-- Official \\`os-pkgs-${OS_ID}-${TAG}.tar.gz\\`
-- Kubean Helm chart packaged from the official $TAG source tag
-- Kubean operator, admission and spray-job bootstrap images
-- Official ISO import helper
-- Checksums and example Kubernetes variables
-
-## ISO workflow
-
-The Ubuntu ISO is intentionally not included. At the installation site, provide an Ubuntu 24.04 AMD64 ISO and run the official \\`import_iso.sh\\` against the MinIO endpoint used by Kubean. Do not use an Ubuntu 22.04 ISO or OS package with this bundle.
-
-## Validation
-
-\\`\\`\\`bash
-sha256sum -c SHA256SUMS
-cat VERSIONS.env
-\\`\\`\\`
-
-The exact invocation of \\`import_iso.sh\\` depends on the MinIO address and credentials of the installer that consumes this resource bundle. Inspect its help/source before running it; the build script does not embed credentials.
-EOF
-
-(
-  cd "$WORK_DIR"
-  find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
-)
-
-tar -cf "$OUTPUT_DIR/$BUNDLE_NAME.tar" -C "$OUTPUT_DIR" "$BUNDLE_NAME"
-sha256sum "$OUTPUT_DIR/$BUNDLE_NAME.tar" > "$OUTPUT_DIR/$BUNDLE_NAME.tar.sha256"
-echo "[DONE] $OUTPUT_DIR/$BUNDLE_NAME.tar"
-cat "$OUTPUT_DIR/$BUNDLE_NAME.tar.sha256"
+cp "$ROOT/README.md" "$ROOT/docs/INSTALL.md"
+(cd "$ROOT" && find . -type f ! -path './.downloads/*' ! -name SHA256SUMS ! -name clusterConfig.yaml -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+rm -rf "$DL"; tar -cf "$OUTPUT_DIR/$NAME.tar" -C "$OUTPUT_DIR" "$NAME"; sha256sum "$OUTPUT_DIR/$NAME.tar" > "$OUTPUT_DIR/$NAME.tar.sha256"
+echo "[DONE] $OUTPUT_DIR/$NAME.tar"

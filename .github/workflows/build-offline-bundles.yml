@@ -14,7 +14,7 @@ on:
       release_tag:
         description: GitHub Release tag receiving the split offline package
         required: true
-        default: v0.1
+        default: v0.1.1
 
 permissions:
   contents: write
@@ -64,7 +64,7 @@ jobs:
       - name: Build installer
         run: |
           mkdir -p dist
-          printf '%s' "${GITHUB_REF_NAME:-dev}" > pkg/version/version
+          printf '%s' "${{ inputs.release_tag || github.ref_name }}" > pkg/version/version
           CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} \
             go build -trimpath -ldflags='-s -w' -o dist/k8s-install ./main.go
       - name: Build complete offline bundle
@@ -86,6 +86,8 @@ jobs:
           mkdir -p dist/offline/${{ matrix.name }}
           source_tar=$(find "$OUTPUT_DIR" -maxdepth 1 -type f -name '*.tar' -print -quit)
           test -n "$source_tar"
+          bundle_dir=$(find "$OUTPUT_DIR" -mindepth 1 -maxdepth 1 -type d -print -quit)
+          test -n "$bundle_dir"
           if [ "${{ matrix.name }}" = "kylin-v10sp3-amd64" ]; then
             package_name="kylinsp3-carlo-kube${{ matrix.kubernetes }}"
           else
@@ -94,6 +96,9 @@ jobs:
           target_tar="dist/offline/${{ matrix.name }}/${package_name}.tar"
           mv "$source_tar" "$target_tar"
           output_dir="dist/offline/${{ matrix.name }}"
+          cp "$bundle_dir/install.sh" "$output_dir/${{ matrix.name }}-install.sh"
+          cp "$bundle_dir/clusterConfig.yaml" "$output_dir/${{ matrix.name }}-clusterConfig.yaml"
+          cp "$bundle_dir/README.md" "$output_dir/INSTALL-${{ matrix.name }}.md"
           (cd "$output_dir" && sha256sum -- "${package_name}.tar" > "${package_name}.tar.sha256")
           split -b 1900m -d -a 3 \
             "$target_tar" \
