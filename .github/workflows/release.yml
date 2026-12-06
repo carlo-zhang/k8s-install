@@ -3,6 +3,15 @@ name: release installer
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing or new GitHub Release tag
+        required: true
+        default: v0.1.2
+
+env:
+  RELEASE_VERSION: ${{ inputs.release_tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -21,7 +30,7 @@ jobs:
           cache: true
       - name: Build Linux binary
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ env.RELEASE_VERSION }}
           ARCH: ${{ matrix.arch }}
         run: |
           printf '%s' "$VERSION" > pkg/version/version
@@ -34,7 +43,7 @@ jobs:
           sha256sum "${package}.tar.gz" > "${package}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: k8s-install-${{ github.ref_name }}-linux-${{ matrix.arch }}
+          name: k8s-install-${{ env.RELEASE_VERSION }}-linux-${{ matrix.arch }}
           path: |
             k8s-install-*.tar.gz
             k8s-install-*.tar.gz.sha256
@@ -53,8 +62,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "k8s-install ${GITHUB_REF_NAME}" \
-            --generate-notes \
-            release-assets/*
+          gh release view "${RELEASE_VERSION}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 || \
+            gh release create "${RELEASE_VERSION}" --repo "${GITHUB_REPOSITORY}" \
+              --title "k8s-install ${RELEASE_VERSION}" --generate-notes
+          gh release upload "${RELEASE_VERSION}" release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" --clobber
