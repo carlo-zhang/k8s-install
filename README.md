@@ -14,10 +14,6 @@
 - 配置节点 SSH、NTP、容器运行时、Calico 和集群网络
 - 配置 Kubernetes CA 及组件证书有效期
 - 安装结束后获取 kubeconfig，并校验 API Server 与节点 Ready 状态
-- 使用同一套源码构建 Kylin、Ubuntu、Rocky Linux 等系统的离线包
-
-本项目专注于 Kubernetes 安装，不依赖应用平台，也不安装服务网格、存储、中间件、
-可观测组件或业务应用。
 
 ## 安装流程
 
