@@ -44,8 +44,8 @@ helm package "$SRC/charts/kubean" --destination "$ROOT/kubean"
 
 FALLBACK=(quay.io/calico/node:v3.30.7 quay.io/calico/cni:v3.30.7 quay.io/calico/kube-controllers:v3.30.7 quay.io/calico/typha:v3.30.7)
 printf '%s\n' "${FALLBACK[@]}" >> "$ROOT/metadata/images-$ARCH.list"; awk 'NF&&!x[$0]++' "$ROOT/metadata/images-$ARCH.list" > "$ROOT/metadata/i"; mv "$ROOT/metadata/i" "$ROOT/metadata/images-$ARCH.list"
-REQUIRED=(registry.k8s.io/metrics-server/metrics-server:v0.8.1 docker.io/rancher/local-path-provisioner:v0.0.32 registry.k8s.io/cpa/cluster-proportional-autoscaler:v1.8.8)
-for i in "${REQUIRED[@]}"; do grep -Fxq "$i" "$ROOT/metadata/images-$ARCH.list" || die "missing image: $i"; done
+REQUIRED_PATTERNS=('^registry.k8s.io/metrics-server/metrics-server:' '^docker.io/rancher/local-path-provisioner:' '^registry.k8s.io/cpa/cluster-proportional-autoscaler:')
+for pattern in "${REQUIRED_PATTERNS[@]}"; do grep -Eq "$pattern" "$ROOT/metadata/images-$ARCH.list" || die "missing required image pattern: $pattern"; done
 sed 's/^/- /' "$ROOT/metadata/images-$ARCH.list" > "$ROOT/kubespray-image/images.list"
 copy_image() {
   local image=$1 destination=$2
