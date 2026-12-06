@@ -58,7 +58,7 @@ copy_image() {
     "docker://$image" "$destination"
 }
 build_minio_archive() {
-  local image=$1 output=$2 component tag binary asset repo context base
+  local image=$1 output=$2 component tag binary asset repo context
   component=${image#quay.io/minio/}; component=${component%%:*}; tag=${image##*:}
   case "$component" in minio) repo=minio/minio; binary=minio;; mc) repo=minio/mc; binary=mc;; *) return 1;; esac
   asset="$binary.linux-$ARCH.$tag"; context=$(mktemp -d)
@@ -67,9 +67,11 @@ build_minio_archive() {
   download "$(mirror_url "https://github.com/$repo/releases/download/$tag/$asset.sha256sum")" "$context/$asset.sha256sum"
   (cd "$context" && echo "$(awk 'NR==1 {print $1}' "$asset.sha256sum")  $binary" | sha256sum -c -)
   chmod 0755 "$context/$binary"
-  base=alpine:3.16; $USE_DAOCLOUD && base=m.daocloud.io/docker.io/library/alpine:3.16
+  if ! docker image inspect alpine:3.16 >/dev/null 2>&1; then
+    copy_image docker.io/library/alpine:3.16 docker-daemon:alpine:3.16
+  fi
   cat > "$context/Dockerfile" <<EOF
-FROM $base
+FROM alpine:3.16
 RUN apk add --no-cache ca-certificates
 COPY $binary /usr/bin/$binary
 ENTRYPOINT ["/usr/bin/$binary"]
