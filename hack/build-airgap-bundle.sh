@@ -47,9 +47,18 @@ printf '%s\n' "${FALLBACK[@]}" >> "$ROOT/metadata/images-$ARCH.list"; awk 'NF&&!
 REQUIRED=(registry.k8s.io/metrics-server/metrics-server:v0.8.1 docker.io/rancher/local-path-provisioner:v0.0.32 registry.k8s.io/cpa/cluster-proportional-autoscaler:v1.8.8)
 for i in "${REQUIRED[@]}"; do grep -Fxq "$i" "$ROOT/metadata/images-$ARCH.list" || die "missing image: $i"; done
 sed 's/^/- /' "$ROOT/metadata/images-$ARCH.list" > "$ROOT/kubespray-image/images.list"
-image_source() { $USE_DAOCLOUD && echo "m.daocloud.io/$1" || echo "$1"; }
-archive() { echo "[BOOTSTRAP] $1"; skopeo copy --retry-times 8 --override-os linux --override-arch "$ARCH" "docker://$(image_source "$1")" "docker-archive:$2:$1"; }
-oci() { echo "[TARGET] $1"; skopeo copy --retry-times 8 --override-os linux --override-arch "$ARCH" "docker://$(image_source "$1")" "oci:$ROOT/oci:$1"; }
+copy_image() {
+  local image=$1 destination=$2
+  if $USE_DAOCLOUD; then
+    skopeo copy --retry-times 4 --override-os linux --override-arch "$ARCH" \
+      "docker://m.daocloud.io/$image" "$destination" && return 0
+    echo "[WARN] DaoCloud has no usable $image; retrying the upstream registry" >&2
+  fi
+  skopeo copy --retry-times 8 --override-os linux --override-arch "$ARCH" \
+    "docker://$image" "$destination"
+}
+archive() { echo "[BOOTSTRAP] $1"; copy_image "$1" "docker-archive:$2:$1"; }
+oci() { echo "[TARGET] $1"; copy_image "$1" "oci:$ROOT/oci:$1"; }
 archive docker.io/kindest/node:v1.32.2 "$ROOT/kind/kind-node-v1.32.2.tar"
 BOOT=("ghcr.io/kubean-io/kubean-admission:$TAG" "ghcr.io/kubean-io/kubean-operator:$TAG" "ghcr.io/kubean-io/spray-job:$TAG" 'quay.io/minio/mc:RELEASE.2022-07-29T19-17-16Z' 'quay.io/minio/minio:RELEASE.2022-07-29T19-40-48Z' 'docker.io/library/registry:2.8.1' 'ghcr.io/helm/chartmuseum:v0.16.6')
 printf '%s\n' docker.io/kindest/node:v1.32.2 "${BOOT[@]}" > "$ROOT/metadata/bootstrap-images.list"
