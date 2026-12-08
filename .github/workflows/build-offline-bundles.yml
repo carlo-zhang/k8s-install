@@ -66,11 +66,21 @@ jobs:
           command -v helm
           command -v skopeo
       - name: Build installer
+        env:
+          KUBEAN_TAG: v${{ matrix.kubean }}
+          BUNDLE_OS: ${{ matrix.os }}
         run: |
           mkdir -p dist
           printf '%s' "${{ inputs.release_tag || github.ref_name }}" > pkg/version/version
+          os_asset="os-pkgs-$BUNDLE_OS-$KUBEAN_TAG.tar.gz"
+          curl -fsSL --retry 5 "https://github.com/kubean-io/kubean/releases/download/$KUBEAN_TAG/sha256sum.txt" -o dist/kubean-sha256sum.txt
+          digest=$(awk -v file="$os_asset" '$2 == file || $2 == "*" file {print $1}' dist/kubean-sha256sum.txt)
+          if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Missing or ambiguous official checksum for $os_asset" >&2
+            exit 1
+          fi
           CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} \
-            go build -trimpath -ldflags='-s -w' -o dist/k8s-install ./main.go
+            go build -trimpath -ldflags="-s -w -X k8s-install/pkg/clusterconfig.kubeanFileDigests=$digest" -o dist/k8s-install ./main.go
       - name: Build complete offline bundle
         env:
           OUTPUT_DIR: ${{ runner.temp }}/k8s-install-output

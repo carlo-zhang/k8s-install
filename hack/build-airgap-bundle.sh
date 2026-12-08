@@ -33,6 +33,9 @@ download() { [ -s "$2" ] && return; echo "[DOWNLOAD] $(basename "$2")"; curl -fL
 for n in "${ASSETS[@]}"; do download "$(asset_url "$n")" "$DL/$n"; done
 for n in "${ASSETS[@]}"; do awk -v a="$n" '$2==a || $2=="*"a {print}' "$DL/sha256sum.txt"; done > "$ROOT/OFFICIAL-ASSET-SHA256SUMS"
 while read -r sum file; do [ -z "${file:-}" ] || (cd "$DL" && echo "$sum  $file" | sha256sum -c -); done < "$ROOT/OFFICIAL-ASSET-SHA256SUMS"
+os_asset="os-pkgs-$OS_ID-$TAG.tar.gz"
+os_digest=$(awk -v file="$os_asset" '$2 == file || $2 == "*" file {print $1}' "$DL/sha256sum.txt")
+[[ $os_digest =~ ^[0-9a-f]{64}$ ]] || die "missing or ambiguous official checksum for $os_asset"
 
 install -m0755 "$INSTALLER_BINARY" "$ROOT/k8s-install"; cp "$DL/files-$ARCH-$TAG.tar.gz" "$ROOT/kubespray-binary/offline-files.tar.gz"
 cp "$DL/localartifactset.cr.yaml" "$ROOT/kubespray-binary/"; cp "$DL/os-pkgs-$OS_ID-$TAG.tar.gz" "$ROOT/os-pkgs/"; cp "$DL/images-$ARCH.list" "$ROOT/metadata/"
@@ -44,6 +47,13 @@ helm package "$SRC/charts/kubean" --destination "$ROOT/kubean"
 
 FALLBACK=(quay.io/calico/node:v3.30.7 quay.io/calico/cni:v3.30.7 quay.io/calico/kube-controllers:v3.30.7 quay.io/calico/typha:v3.30.7)
 printf '%s\n' "${FALLBACK[@]}" >> "$ROOT/metadata/images-$ARCH.list"; awk 'NF&&!x[$0]++' "$ROOT/metadata/images-$ARCH.list" > "$ROOT/metadata/i"; mv "$ROOT/metadata/i" "$ROOT/metadata/images-$ARCH.list"
+# The local-path provisioner creates helper Pods with this exact image.
+LOCAL_PATH_HELPER_IMAGE=docker.io/library/busybox:1.34.1
+grep -Fxq "$LOCAL_PATH_HELPER_IMAGE" "$ROOT/metadata/images-$ARCH.list" ||
+  printf '%s\n' "$LOCAL_PATH_HELPER_IMAGE" >> "$ROOT/metadata/images-$ARCH.list"
+KUBEMANAGER_IMAGE=ghcr.io/carlo-zhang/kubemananger:0.0.1
+grep -Fxq "$KUBEMANAGER_IMAGE" "$ROOT/metadata/images-$ARCH.list" ||
+  printf '%s\n' "$KUBEMANAGER_IMAGE" >> "$ROOT/metadata/images-$ARCH.list"
 REQUIRED_PATTERNS=('^registry.k8s.io/metrics-server/metrics-server:' '^docker.io/rancher/local-path-provisioner:' '^registry.k8s.io/cpa/cluster-proportional-autoscaler:')
 for pattern in "${REQUIRED_PATTERNS[@]}"; do grep -Eq "$pattern" "$ROOT/metadata/images-$ARCH.list" || die "missing required image pattern: $pattern"; done
 sed 's/^/- /' "$ROOT/metadata/images-$ARCH.list" > "$ROOT/kubespray-image/images.list"
@@ -91,6 +101,10 @@ printf '%s\n' docker.io/kindest/node:v1.32.2 "${BOOT[@]}" > "$ROOT/metadata/boot
 for i in "${BOOT[@]}"; do f=$(echo "$i"|tr '/:' '__').tar; case "$i" in ghcr.io/kubean-io/*) d=kubean;; *) d=registry;; esac; archive "$i" "$ROOT/$d/$f"; done
 while read -r i; do [ -z "$i" ] || oci "$i"; done < "$ROOT/metadata/images-$ARCH.list"
 
+mkdir -p "$ROOT/kubemanager"
+download https://github.com/carlo-zhang/kubemananger/releases/download/v0.0.1/kubemanager-0.0.1.tgz "$ROOT/kubemanager/kubemanager-0.0.1.tgz"
+(cd "$ROOT/kubemanager" && echo 'a457e1b1b2f1eaabafcb385b79d5dc79a660c026f4e33534032f429d  kubemanager-0.0.1.tgz' | sha256sum -c -)
+install -m0755 hack/install-kubemanager.sh "$ROOT/kubemanager/install.sh"
 echo '[CHART] downloading bootstrap charts'
 helm pull minio --repo https://charts.min.io/ --version 4.0.8 --destination "$ROOT/registry"
 helm pull docker-registry --repo https://twuni.github.io/docker-registry.helm --version 2.2.2 --destination "$ROOT/registry"
@@ -122,17 +136,30 @@ command -v docker >/dev/null || command -v podman >/dev/null || { echo '需要 D
 for f in k8s-install tools/kind tools/kubectl tools/yq tools/skopeo kind/helm oci/index.json; do [ -s "$ROOT/$f" ] || { echo "缺少 $f" >&2; exit 1; }; done
 install -d /opt/k8s-install/bin; for f in k8s-install tools/kind tools/kubectl tools/yq tools/skopeo kind/helm; do install -m0755 "$ROOT/$f" "/opt/k8s-install/bin/$(basename "$f")"; done; export PATH=/opt/k8s-install/bin:$PATH
 OSPKG=$(find "$ROOT/os-pkgs" -maxdepth 1 -name 'os-pkgs-*.tar.gz' -print -quit); [ -s "$OSPKG" ] || { echo '缺少 OS 软件包' >&2; exit 1; }
+for key in kubeanVersion kubernetesVersion; do
+  expected=$(yq -r ".$key" "$ROOT/.meta")
+  field=$key
+  [[ $key != kubernetesVersion ]] || field=k8sVersion
+  configured=$(yq -r ".spec.$field" "$CONFIG")
+  [[ $configured == "$expected" ]] || { echo "离线包要求 $field=$expected，当前配置为 $configured" >&2; exit 1; }
+done
+[[ $(yq -r '.spec.osRepos.skipValidateOSPackage // false' "$CONFIG") == false ]] ||
+  { echo '此离线包已修复 Kubean 哈希校验，请将 skipValidateOSPackage 改为 false' >&2; exit 1; }
 yq -i ".spec.fullPackagePath=\"$ROOT\" | .spec.osRepos.isoPath=\"$ISO\" | .spec.osRepos.osPackagePath=\"$OSPKG\"" "$CONFIG"
-sha256sum -c "$ROOT/SHA256SUMS"; $CHECK && { echo '离线资源与配置检查通过'; exit 0; }
-exec k8s-install cluster-create -c "$CONFIG" --use-original-repo=false "${ARGS[@]}"
+(cd "$ROOT" && sha256sum -c SHA256SUMS); $CHECK && { echo '离线资源与配置检查通过'; exit 0; }
+k8s-install cluster-create -c "$CONFIG" --use-original-repo=false "${ARGS[@]}"
+"$ROOT/kubemanager/install.sh" "$CONFIG"
 EOF
 chmod 0755 "$ROOT/install.sh"
 cat > "$ROOT/README.md" <<EOF
 # k8s-install 完整离线包
 
 - OS: $OS_ID/$ARCH；Kubernetes: $K8S_TAG；Kubean: $TAG
-- 包含 Kind、MinIO、Registry、ChartMuseum、metrics-server、local-path-provisioner、DNS autoscaler和目标集群镜像。
+- 包含 Kind、MinIO、Registry、ChartMuseum、metrics-server、local-path-provisioner（含 BusyBox helper）、DNS autoscaler 和目标集群镜像。
 - Calico 同时提供 v3.31.5 与兼容旧 CPU 的 v3.30.7，可在 clusterConfig.yaml 中选择。
+- 集群安装成功后，在首个控制节点部署 Kubemanager v0.0.1（单副本 SQLite）。默认使用本机 /etc/kubernetes/admin.conf；安装机不是控制节点时，需通过 KUBEMANAGER_KUBECONFIG 指定目标集群管理员配置。
+- Kubemanager 初始凭据保存在 /var/lib/k8s-install/kubemanager/ 下的 root 私有配置中；SQLite 数据保存在指定控制节点的 /var/lib/kubemanager。默认不对集群外暴露服务。
+- 若 Kubernetes 安装成功、仅 Kubemanager 部署失败，排查后可单独重试：`sudo env PATH=/opt/k8s-install/bin:/usr/sbin:/usr/bin:/sbin:/bin ./kubemanager/install.sh ./clusterConfig.yaml`。
 
 修改 clusterConfig.yaml 的节点、密码、NTP 后执行：
 
