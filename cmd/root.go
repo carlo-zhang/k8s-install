@@ -140,21 +140,50 @@ var importArtifactCmd = &cobra.Command{
 	Use:   "import-artifact",
 	Short: "Import the artifacts needed for deployment in air-gap scenarios",
 	Long:  "",
-	Run: func(cmd *cobra.Command, args []string) {
-		if importArtifactArgs.OfflinePath == "" && importArtifactArgs.ISOPath == "" && importArtifactArgs.OSPkgsPath == "" {
-			os.Stderr.WriteString("Please should provide at least one import parameter")
-		}
-		// import binary files(step 3), oci images(step 4) and helm charts(step 5).
-		globalArgs.StepSequence = "3,4,5"
-		err := provisioner.Install(cmddef.ImportArtifact, globalArgs, commonArgs, installAppArgs, importArtifactArgs, importAddonArgs)
-		if err != nil {
-			if globalArgs.IsDebug {
-				panic(err)
-			} else {
-				os.Stderr.WriteString("[Error]:" + err.Error() + "\n")
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		type item struct{ flag, path string }
+		var batch []item
+		for _, flag := range []string{"offline-path", "iso-path", "os-pkgs-path"} {
+			paths, err := cmd.Flags().GetStringArray(flag)
+			if err != nil {
+				return err
 			}
-			os.Exit(1)
+			for _, path := range paths {
+				info, err := os.Stat(path)
+				if err != nil {
+					return fmt.Errorf("--%s: %w", flag, err)
+				}
+				if (flag == "offline-path" && !info.IsDir()) ||
+					(flag != "offline-path" && (!info.Mode().IsRegular() || info.Size() == 0)) {
+					return fmt.Errorf("--%s: invalid input %q (offline bundles must be extracted directories)", flag, path)
+				}
+				batch = append(batch, item{flag, path})
+			}
 		}
+		if len(batch) == 0 {
+			return fmt.Errorf("provide at least one --offline-path, --iso-path or --os-pkgs-path")
+		}
+		for i, entry := range batch {
+			job := *importArtifactArgs
+			job.OfflinePath, job.ISOPath, job.OSPkgsPath = "", "", ""
+			flags := *globalArgs
+			flags.StepSequence = "3"
+			switch entry.flag {
+			case "offline-path":
+				job.OfflinePath = entry.path
+				flags.StepSequence = "3,4,5"
+			case "iso-path":
+				job.ISOPath = entry.path
+			case "os-pkgs-path":
+				job.OSPkgsPath = entry.path
+			}
+			if err := provisioner.Install(cmddef.ImportArtifact, &flags, commonArgs, installAppArgs, &job, importAddonArgs); err != nil {
+				return fmt.Errorf("import %q failed after %d/%d successful items: %w", entry.path, i, len(batch), err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Imported %d/%d: %s\n", i+1, len(batch), entry.path)
+		}
+		return nil
 	},
 }
 
@@ -267,9 +296,9 @@ func init() {
 	generateConfigCmd.Flags().Int16Var(&genConfArgs.WorkerCount, "worker", 0, "number of worker node (only cluster-create mode)")
 	generateConfigCmd.Flags().StringVarP(&genConfArgs.OutputPath, "output", "o", "", "the path to generating cluster config")
 
-	importArtifactCmd.Flags().StringVar(&importArtifactArgs.OfflinePath, "offline-path", "", "Specify the path to unzip the installer offline package")
-	importArtifactCmd.Flags().StringVar(&importArtifactArgs.ISOPath, "iso-path", "", "Specify the path to the OS ISO file")
-	importArtifactCmd.Flags().StringVar(&importArtifactArgs.OSPkgsPath, "os-pkgs-path", "", "Specify the path to the OS package required by kubean")
+	importArtifactCmd.Flags().StringArray("offline-path", nil, "Extracted offline bundle directory (repeatable)")
+	importArtifactCmd.Flags().StringArray("iso-path", nil, "OS ISO file (repeatable)")
+	importArtifactCmd.Flags().StringArray("os-pkgs-path", nil, "Kubean OS package file (repeatable)")
 
 	clusterResetCmd.Flags().BoolVar(&resetArgs.KindOnly, "kind-only", false, "Whether to reset kind cluster and cluster data")
 

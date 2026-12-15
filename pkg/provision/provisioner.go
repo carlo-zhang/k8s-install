@@ -336,10 +336,14 @@ func (p *Provisioner) RenderImageAndChartsRepoEnvExport(clusterConf clusterconfi
 	return env
 }
 
+func quoteArtifactPath(path string) string {
+	return "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"
+}
+
 func (p *Provisioner) RenderOSReposEnvExport(clusterConf clusterconfig.ClusterConfig) string {
 	env := ""
-	env += fmt.Sprintf("ISOPath=%v ", clusterConf.Spec.OSRepos.IsoPath)
-	env += fmt.Sprintf("OSPackagePath=%s ", clusterConf.Spec.OSRepos.OSPackagePath)
+	env += fmt.Sprintf("ISOPath=%s ", quoteArtifactPath(clusterConf.Spec.OSRepos.IsoPath))
+	env += fmt.Sprintf("OSPackagePath=%s ", quoteArtifactPath(clusterConf.Spec.OSRepos.OSPackagePath))
 	env += fmt.Sprintf("OSRepoEndpoint=%s ", clusterConf.Spec.OSRepos.RepoEndpoint)
 	env += fmt.Sprintf("ExternalOSRepoUsername=%s ", clusterConf.Spec.OSRepos.RepoUsername)
 	env += fmt.Sprintf("ExternalOSRepoPassword=%s ", clusterConf.Spec.OSRepos.RepoPassword)
@@ -351,7 +355,7 @@ func (p *Provisioner) RenderOSReposEnvExport(clusterConf clusterconfig.ClusterCo
 
 func (p *Provisioner) RenderAirGapFolderEnvExport(clusterConf clusterconfig.ClusterConfig) string {
 	env := ""
-	env += fmt.Sprintf("OfflineFolder=%v ", clusterConf.Spec.FullPackagePath)
+	env += fmt.Sprintf("OfflineFolder=%s ", quoteArtifactPath(clusterConf.Spec.FullPackagePath))
 	return env
 }
 

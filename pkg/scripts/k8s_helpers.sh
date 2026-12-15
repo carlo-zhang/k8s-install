@@ -36,8 +36,36 @@ function misc::send_ISO_to_minio() {
   local minio_url=$1 minio_user=$2 minio_pass=$3 iso_path=$4
   if [ -z "$iso_path" ]; then return 0; fi
   [ -f "$iso_path" ] || { echo "[Error] ISO not found: $iso_path" >&2; exit 1; }
-  export MINIO_USER="$minio_user" MINIO_PASS="$minio_pass"
-  iso::import_main "$minio_url" "$iso_path"
+  (
+    set -e
+    local work digest prefix objects
+    work=$(mktemp -d)
+    trap 'if mountpoint -q "$work/iso"; then umount "$work/iso" || exit 1; fi; rm -rf -- "$work/mc"; rm -f -- "$work/complete"; rmdir -- "$work/iso" "$work" 2>/dev/null || true' EXIT
+    mkdir "$work/iso"
+    export MC_CONFIG_DIR="$work/mc"
+    exec 9>/var/lock/kubean-import.lock
+    flock -x 9
+    iso::add_mc_host_conf "$minio_url" "$minio_user" "$minio_pass"
+    iso::ensure_kubean_bucket
+    mount -o loop,ro "$iso_path" "$work/iso"
+    prefix=$(iso::mk_server_path "$work/iso")
+    [[ "$prefix" == /* && "$prefix" != / ]] || { echo '[Error] Unknown ISO repository layout' >&2; exit 1; }
+    prefix="kubeaniominioserver/kubean$prefix"
+    digest=$(sha256sum -- "$iso_path")
+    digest=${digest%% *}
+    objects=$(mc ls --json "$prefix/")
+    if [[ -n "$objects" ]]; then
+      if [[ $(mc cat "$prefix/.k8s-install-iso-sha256" 2>/dev/null) == "$digest" ]]; then
+        echo "ISO already imported: $iso_path"
+        exit 0
+      fi
+      echo "[Error] ISO repository already exists at $prefix; refusing to overwrite it" >&2
+      exit 1
+    fi
+    iso::import_data "$iso_path" "$work/iso" false "$minio_url"
+    printf '%s\n' "$digest" > "$work/complete"
+    mc cp --quiet "$work/complete" "$prefix/.k8s-install-iso-sha256"
+  )
 }
 
 function misc::send_kubespray_binary_to_minio() {
