@@ -65,6 +65,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends skopeo
           command -v helm
           command -v skopeo
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.arch == 'arm64'
+        with:
+          platforms: arm64
       - name: Build installer
         env:
           KUBEAN_TAG: v${{ matrix.kubean }}
