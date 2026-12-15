@@ -3,8 +3,13 @@ name: build complete offline bundles
 on:
   workflow_dispatch:
     inputs:
+      bundle_type:
+        description: Build bootstrap base or Kubernetes version resources independently
+        type: choice
+        options: [base, version, complete]
+        default: base
       profile:
-        description: Profile name, all, or release:v0.1.2
+        description: Profile name, kylin-dual, all, or release:v0.1.2
         required: true
         default: ubuntu-2404-amd64
       use_daocloud:
@@ -32,6 +37,9 @@ jobs:
         run: |
           if [ "$PROFILE" = all ]; then
             matrix=$(jq -c . profiles/bundles.json)
+          elif [ "$PROFILE" = kylin-dual ]; then
+            matrix=$(jq -c '{include: [.include[] | select(.name == "kylin-v10sp3-amd64" or .name == "kylin-v10sp3-arm64")]}' profiles/bundles.json)
+            test "$(jq '.include | length' <<<"$matrix")" -eq 2
           elif [[ "$PROFILE" == release:* ]]; then
             release=${PROFILE#release:}
             matrix=$(jq -c --arg release "$release" '{include: [.include[] | select(.release == $release)]}' profiles/bundles.json)
@@ -70,6 +78,7 @@ jobs:
         with:
           platforms: arm64
       - name: Build installer
+        if: inputs.bundle_type != 'version'
         env:
           KUBEAN_TAG: v${{ matrix.kubean }}
           BUNDLE_OS: ${{ matrix.os }}
@@ -82,8 +91,9 @@ jobs:
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} \
             go build -trimpath -ldflags="-s -w -X k8s-install/pkg/clusterconfig.kubeanFileDigests=$digest" -o dist/k8s-install ./main.go
-      - name: Build complete offline bundle
+      - name: Build selected offline bundle
         env:
+          BUNDLE_TYPE: ${{ inputs.bundle_type }}
           OUTPUT_DIR: ${{ runner.temp }}/k8s-install-output
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -92,6 +102,7 @@ jobs:
             use_daocloud="${{ inputs.use_daocloud }}"
           fi
           hack/build-airgap-bundle.sh \
+            --bundle-type="$BUNDLE_TYPE" \
             --kubean-version=v${{ matrix.kubean }} \
             --k8s-version=v${{ matrix.kubernetes }} \
             --os=${{ matrix.os }} \
@@ -103,7 +114,9 @@ jobs:
           test -n "$source_tar"
           bundle_dir=$(find "$OUTPUT_DIR" -mindepth 1 -maxdepth 1 -type d -print -quit)
           test -n "$bundle_dir"
-          if [ "${{ matrix.name }}" = "kylin-v10sp3-amd64" ]; then
+          if [ "$BUNDLE_TYPE" != complete ]; then
+            package_name=$(basename "$source_tar" .tar)
+          elif [ "${{ matrix.name }}" = "kylin-v10sp3-amd64" ]; then
             package_name="kylinsp3-carlo-kube${{ matrix.kubernetes }}"
           else
             package_name="${{ matrix.name }}-kube${{ matrix.kubernetes }}"
@@ -111,9 +124,11 @@ jobs:
           target_tar="dist/offline/${{ matrix.name }}/${package_name}.tar"
           mv "$source_tar" "$target_tar"
           output_dir="dist/offline/${{ matrix.name }}"
-          cp "$bundle_dir/install.sh" "$output_dir/${{ matrix.name }}-install.sh"
-          cp "$bundle_dir/clusterConfig.yaml" "$output_dir/${{ matrix.name }}-clusterConfig.yaml"
-          cp "$bundle_dir/README.md" "$output_dir/INSTALL-${{ matrix.name }}.md"
+          if [ "$BUNDLE_TYPE" != version ]; then
+            cp "$bundle_dir/install.sh" "$output_dir/${{ matrix.name }}-install.sh"
+            cp "$bundle_dir/clusterConfig.yaml" "$output_dir/${{ matrix.name }}-clusterConfig.yaml"
+            cp "$bundle_dir/README.md" "$output_dir/INSTALL-${{ matrix.name }}.md"
+          fi
           (cd "$output_dir" && sha256sum -- "${package_name}.tar" > "${package_name}.tar.sha256")
           split -b 1900m -d -a 3 \
             "$target_tar" \
@@ -127,7 +142,7 @@ jobs:
           chmod +x "$output_dir/merge-${package_name}.sh"
           df -h /
       - name: Publish offline package to GitHub Release
-        if: github.ref_name == 'main'
+        if: github.ref_name == 'main' && inputs.bundle_type == 'complete'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -136,9 +151,9 @@ jobs:
             gh release create "$RELEASE_TAG" --target main --generate-notes
           gh release upload "$RELEASE_TAG" dist/offline/${{ matrix.name }}/* --clobber
       - uses: actions/upload-artifact@v4
-        if: github.ref_name != 'main'
+        if: github.ref_name != 'main' || inputs.bundle_type != 'complete'
         with:
-          name: offline-${{ matrix.name }}
+          name: offline-${{ inputs.bundle_type }}-${{ matrix.name }}
           path: dist/offline/${{ matrix.name }}/*
           if-no-files-found: error
           compression-level: 0
