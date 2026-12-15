@@ -127,7 +127,7 @@ download "$(mirror_url "https://github.com/lework/skopeo-binary/releases/downloa
 download "$(mirror_url "https://get.helm.sh/helm-v3.17.3-linux-$ARCH.tar.gz")" "$DL/helm.tar.gz"; tar -xzf "$DL/helm.tar.gz" -C "$SRC"; cp "$SRC/linux-$ARCH/helm" "$ROOT/kind/helm"
 chmod 0755 "$ROOT/tools/"* "$ROOT/kind/helm"
 case "$ARCH" in
-  amd64) podman_digest=3c6f75a3dbbba9126ce98012b0b33b5b0d3c4509c9c44ae7c9ac9a3da2ecd433 ;;
+  amd64) podman_digest=3c6f75a3dbbba9126ce98012b0b33b5b0d3c4509c9c44ae7c9ec9a3da2ecd433 ;;
   arm64) podman_digest=0e49584e0275f854d5dcbc60f836b23e626fee279ce2dc545f76c9abd26fd5d0 ;;
 esac
 podman_asset="podman-linux-$ARCH.tar.gz"
